@@ -1,0 +1,69 @@
+package com.mizio.clooi
+
+import android.content.Context
+
+/** Tutte le impostazioni dell'app, salvate sul telefono. */
+class Prefs(ctx: Context) {
+    private val sp = ctx.getSharedPreferences("looi", Context.MODE_PRIVATE)
+
+    /** "gratis" = solo Gemini Nano, "ibrido" = Nano + Claude quando serve, "claude" = sempre Claude. */
+    var mode: String
+        get() = sp.getString("mode", "ibrido") ?: "ibrido"
+        set(v) = sp.edit().putString("mode", v).apply()
+
+    var claudeKey: String
+        get() = sp.getString("claudeKey", "") ?: ""
+        set(v) = sp.edit().putString("claudeKey", v.trim()).apply()
+
+    var claudeModel: String
+        get() = sp.getString("claudeModel", "claude-haiku-5-5") ?: "claude-haiku-5-5"
+        set(v) = sp.edit().putString("claudeModel", v.trim()).apply()
+
+    /** Indirizzo del server voce Kokoro sul NAS, es. http://192.168.1.50:8880 (vuoto = voce Google). */
+    var voiceUrl: String
+        get() = sp.getString("voiceUrl", "") ?: ""
+        set(v) = sp.edit().putString("voiceUrl", v.trim().trimEnd('/')).apply()
+
+    var voiceName: String
+        get() = sp.getString("voiceName", "if_sara") ?: "if_sara"
+        set(v) = sp.edit().putString("voiceName", v).apply()
+
+    /** Tono: 1.18 = "Sara robottino calmo". */
+    var pitch: Float
+        get() = sp.getFloat("pitch", 1.18f)
+        set(v) = sp.edit().putFloat("pitch", v).apply()
+
+    /** Velocità del parlato: 0.9 = "calmo". */
+    var speed: Float
+        get() = sp.getFloat("speed", 0.9f)
+        set(v) = sp.edit().putFloat("speed", v).apply()
+
+    /** Dopo aver risposto si rimette in ascolto da solo. */
+    var continuousListening: Boolean
+        get() = sp.getBoolean("continuous", false)
+        set(v) = sp.edit().putBoolean("continuous", v).apply()
+
+    /** Ogni tanto si guarda intorno o si muove da solo. */
+    var idleMoves: Boolean
+        get() = sp.getBoolean("idleMoves", true)
+        set(v) = sp.edit().putBoolean("idleMoves", v).apply()
+
+    /** Velocità massima delle ruote (10–127). */
+    var maxSpeed: Int
+        get() = sp.getInt("maxSpeed", 50)
+        set(v) = sp.edit().putInt("maxSpeed", v).apply()
+
+    /** Posizione "dritta" della testa (0 = su, 255 = giù). */
+    var headCenter: Int
+        get() = sp.getInt("headCenter", 135)
+        set(v) = sp.edit().putInt("headCenter", v).apply()
+
+    /** Variante di aperto di mano Bluetooth che ha funzionato l'ultima volta (0 = non so). */
+    var handshakeVariant: Int
+        get() = sp.getInt("handshake", 0)
+        set(v) = sp.edit().putInt("handshake", v).apply()
+
+    var robotName: String
+        get() = sp.getString("robotName", "Clooi") ?: "Clooi"
+        set(v) = sp.edit().putString("robotName", v.trim().ifEmpty { "Clooi" }).apply()
+}

@@ -1,0 +1,589 @@
+package com.mizio.clooi
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.random.Random
+
+/** Cose che il corpo del robot racconta all'app. */
+sealed class LooiEvent {
+    object Connected : LooiEvent()
+    object Disconnected : LooiEvent()
+    object TouchLeft : LooiEvent()
+    object TouchRight : LooiEvent()
+    object TouchFront : LooiEvent()
+    object Edge : LooiEvent()
+    object Lifted : LooiEvent()
+    object PutDown : LooiEvent()
+    data class Docked(val docked: Boolean) : LooiEvent()
+}
+
+/** Gesti costruiti solo con comandi confermati dalla community (ruote FED0 e testa FED1). */
+enum class Gesture(val key: String, val label: String, val movesBase: Boolean) {
+    YES("si", "Sì con la testa", false),
+    NO("no", "No", true),
+    LOOK_AROUND("guardati_intorno", "Guardarsi intorno", true),
+    DANCE("balla", "Ballare", true),
+    WIGGLE("dimenati", "Dimenarsi", true),
+    SPIN("gira", "Giro su sé stesso", true),
+    FORWARD("avanti", "Avanti", true),
+    BACK("indietro", "Indietro", true),
+    TURN_LEFT("sinistra", "Girarsi a sinistra", true),
+    TURN_RIGHT("destra", "Girarsi a destra", true),
+    LOOK_UP("guarda_su", "Guardare su", false),
+    LOOK_DOWN("guarda_giu", "Guardare giù", false),
+    EXCITED("saltella", "Saltellare contento", true),
+    REST("riposa", "Riposare", false),
+    CENTER("testa_dritta", "Testa dritta", false),
+    EXPLORE("esplora", "Esplorare", true);
+
+    companion object {
+        fun from(s: String?): Gesture? {
+            if (s.isNullOrBlank()) return null
+            val k = s.trim().lowercase(Locale.ITALIAN)
+                .replace('à', 'a').replace('è', 'e').replace('é', 'e').replace('ì', 'i')
+                .replace('ò', 'o').replace('ù', 'u').replace(' ', '_')
+            return entries.firstOrNull { it.key == k || it.name.lowercase() == k }
+        }
+        val keys: List<String> get() = entries.map { it.key }
+    }
+}
+
+/**
+ * Collegamento Bluetooth con la base del LOOI.
+ * Protocollo dai progetti aperti della community (andrey-tut/LOOI-Robot, Dan1el0sky/Looi-Robot,
+ * lazybodybuilder/Looi, SOOPERCHARGE, looi-livre): FED0 = [velocità, sterzo] ripetuto di continuo,
+ * FED1 = testa, FED2 = luce, FED8 = batteria, FED9 = sensori, FEDA = attivazione.
+ */
+@SuppressLint("MissingPermission")
+class LooiBle(private val ctx: Context, private val prefs: Prefs) {
+
+    enum class Link { IDLE, SEARCHING, CONNECTING, READY }
+
+    var onEvent: ((LooiEvent) -> Unit)? = null
+    var onStatus: ((String) -> Unit)? = null
+
+    var link = Link.IDLE
+        private set
+    var battery: Int? = null
+        private set
+    var charging = false
+        private set
+    val isReady get() = link == Link.READY
+    var exploring = false
+        private set
+
+    private val main = Handler(Looper.getMainLooper())
+    private val manager = ctx.getSystemService(BluetoothManager::class.java)
+    private val adapter get() = manager?.adapter
+    private var gatt: BluetoothGatt? = null
+    private val chars = HashMap<String, BluetoothGattCharacteristic>()
+    private var wantConnected = false
+    private var session = 0
+    private var gestureToken = 0
+    private var usedVariant = 1
+    private var readyAt = 0L
+
+    // Movimento
+    private var speed = 0
+    private var turn = 0
+    private var motionDeadline = 0L
+    private var tickCount = 0
+    private var lastSentZero = false
+
+    // Sensori
+    private var cliff = intArrayOf(1, 1, 1, 1)
+    private var lifted = false
+    private var frontDistance: Int? = null
+    private var frontDistanceAt = 0L
+    private var lastFrontTouch = 0L
+
+    // ---- Coda GATT: Android accetta una sola operazione alla volta ----
+    private sealed class Op {
+        class Write(val key: String, val bytes: ByteArray, val withResponse: Boolean) : Op()
+        class Notify(val key: String) : Op()
+        class Read(val key: String) : Op()
+    }
+    private val queue = ArrayDeque<Op>()
+    private var busy = false
+    private var busySince = 0L
+
+    private fun status(s: String) = main.post { onStatus?.invoke(s) }
+
+    // ================= Connessione =================
+
+    fun connect() {
+        wantConnected = true
+        startScan()
+    }
+
+    fun disconnect() {
+        wantConnected = false
+        stopScan()
+        gatt?.disconnect()
+    }
+
+    private var scanning = false
+    private val scanCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            val name = result.scanRecord?.deviceName ?: result.device.name ?: return
+            if (!name.uppercase().contains("LOOI") || link != Link.SEARCHING) return
+            stopScan()
+            attach(result.device, name)
+        }
+        override fun onScanFailed(errorCode: Int) {
+            scanning = false
+            link = Link.IDLE
+            status("Ricerca Bluetooth fallita ($errorCode)")
+            retryLater(5000)
+        }
+    }
+
+    private fun startScan() {
+        val a = adapter
+        if (a == null || !a.isEnabled) {
+            status("Accendi il Bluetooth")
+            retryLater(5000)
+            return
+        }
+        if (link == Link.SEARCHING || link == Link.CONNECTING || link == Link.READY) return
+        // Se il telefono è già collegato al robot, lo riusa.
+        manager?.getConnectedDevices(BluetoothProfile.GATT)?.firstOrNull { (it.name ?: "").uppercase().contains("LOOI") }?.let {
+            attach(it, it.name ?: "LOOI"); return
+        }
+        link = Link.SEARCHING
+        status("Cerco il LOOI…")
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        try {
+            a.bluetoothLeScanner?.startScan(null, settings, scanCallback)
+            scanning = true
+        } catch (e: Exception) {
+            link = Link.IDLE
+            status("Non riesco a cercare: ${e.message}")
+            retryLater(5000)
+            return
+        }
+        main.postDelayed({
+            if (link == Link.SEARCHING) {
+                stopScan()
+                link = Link.IDLE
+                status("Non trovo il LOOI. Chiudi l'app ufficiale e accendi il robot.")
+                retryLater(6000)
+            }
+        }, 20000)
+    }
+
+    private fun stopScan() {
+        if (scanning) {
+            try { adapter?.bluetoothLeScanner?.stopScan(scanCallback) } catch (_: Exception) {}
+            scanning = false
+        }
+    }
+
+    private fun retryLater(ms: Long) {
+        main.postDelayed({ if (wantConnected && link == Link.IDLE) startScan() }, ms)
+    }
+
+    private fun attach(device: BluetoothDevice, name: String) {
+        link = Link.CONNECTING
+        status("Mi collego a $name…")
+        gatt?.close()
+        gatt = device.connectGatt(ctx, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+    }
+
+    private val gattCallback = object : BluetoothGattCallback() {
+        override fun onConnectionStateChange(g: BluetoothGatt, st: Int, newState: Int) {
+            main.post {
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    session++
+                    chars.clear()
+                    queue.clear(); busy = false
+                    status("Collegato, leggo i canali…")
+                    g.discoverServices()
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    handleDrop(g)
+                }
+            }
+        }
+
+        override fun onServicesDiscovered(g: BluetoothGatt, st: Int) {
+            main.post {
+                val mainService = shortUuid(UUID.fromString("000000ff-0000-1000-8000-00805f9b34fb"))
+                for (s in g.services) for (c in s.characteristics) {
+                    val k = shortUuid(c.uuid)
+                    if (!chars.containsKey(k) || shortUuid(s.uuid) == mainService) chars[k] = c
+                }
+                beginSession()
+            }
+        }
+
+        override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, st: Int) {
+            main.post { opDone() }
+        }
+
+        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, st: Int) {
+            main.post { opDone() }
+        }
+
+        override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray, st: Int) {
+            val k = shortUuid(c.uuid)
+            main.post { handle(k, value); opDone() }
+        }
+
+        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {
+            val k = shortUuid(c.uuid)
+            main.post { handle(k, value) }
+        }
+    }
+
+    private fun handleDrop(g: BluetoothGatt) {
+        val wasReady = link == Link.READY
+        val quickDrop = readyAt == 0L || SystemClock.elapsedRealtime() - readyAt < 10_000
+        session++
+        gestureToken++
+        main.removeCallbacks(heartbeat)
+        main.removeCallbacks(batteryPoll)
+        exploring = false
+        queue.clear(); busy = false
+        chars.clear()
+        speed = 0; turn = 0
+        readyAt = 0
+        link = Link.IDLE
+        g.close()
+        if (gatt == g) gatt = null
+        status("Scollegato")
+        if (wasReady) onEvent?.invoke(LooiEvent.Disconnected)
+        if (wantConnected && quickDrop) {
+            // Caduto subito dopo il collegamento: la prossima volta prova l'altro tipo di "stretta di mano".
+            prefs.handshakeVariant = if (usedVariant == 1) 2 else 1
+        }
+        if (wantConnected) main.postDelayed({ startScan() }, 1500)
+    }
+
+    private fun beginSession() {
+        if (!chars.containsKey("fed0")) {
+            status("Questo dispositivo non sembra un LOOI")
+            gatt?.disconnect()
+            return
+        }
+        var variant = prefs.handshakeVariant.takeIf { it != 0 } ?: if (chars.containsKey("fef0")) 2 else 1
+        if (variant == 2 && !chars.containsKey("fef0")) variant = 1
+        usedVariant = variant
+        status("Stretta di mano col robot…")
+        val token = session
+        fun later(ms: Long, block: () -> Unit) = main.postDelayed({ if (session == token) block() }, ms)
+
+        if (variant == 2) {
+            // Variante "con orario" (lazybodybuilder/Looi)
+            subscribeAll()
+            later(350) { write("feda", byteArrayOf(0x03)) }
+            later(500) { write("fef0", timeString().toByteArray()) }
+            later(650) { write("feda", byteArrayOf(0x81.toByte(), 0x01)) }
+            later(950) { finishHandshake() }
+        } else {
+            // Variante classica (andrey-tut/LOOI-Robot)
+            later(100) { write("feda", byteArrayOf(0x01)) }
+            later(200) { subscribeAll() }
+            later(500) { write("feda", byteArrayOf(0x03)) }
+            later(700) { write("fed0", byteArrayOf(0, 0), withResponse = false); finishHandshake() }
+        }
+    }
+
+    private fun timeString(): String =
+        SimpleDateFormat("'A'yyyy MM dd HH mm ss", Locale.US).format(Date())
+
+    private fun finishHandshake() {
+        link = Link.READY
+        readyAt = SystemClock.elapsedRealtime()
+        status("Corpo collegato")
+        main.removeCallbacks(heartbeat)
+        main.post(heartbeat)
+        main.removeCallbacks(batteryPoll)
+        main.post(batteryPoll)
+        setHead(prefs.headCenter)
+        onEvent?.invoke(LooiEvent.Connected)
+        val token = session
+        val v = usedVariant
+        main.postDelayed({ if (session == token && isReady) prefs.handshakeVariant = v }, 12_000)
+    }
+
+    private fun subscribeAll() {
+        for ((k, c) in chars) {
+            val p = c.properties
+            if (p and (BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0) {
+                enqueue(Op.Notify(k))
+            }
+        }
+    }
+
+    // ================= Coda operazioni =================
+
+    private fun write(key: String, bytes: ByteArray, withResponse: Boolean = true) = enqueue(Op.Write(key, bytes, withResponse))
+
+    private fun enqueue(op: Op) {
+        queue.addLast(op)
+        pump()
+    }
+
+    private fun opDone() {
+        busy = false
+        pump()
+    }
+
+    private fun pump() {
+        if (busy && SystemClock.elapsedRealtime() - busySince > 1500) busy = false // sblocco di sicurezza
+        if (busy) return
+        val g = gatt ?: return
+        while (queue.isNotEmpty()) {
+            val op = queue.removeFirst()
+            val started = when (op) {
+                is Op.Write -> {
+                    val c = chars[op.key] ?: continue
+                    var type = if (op.withResponse) BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT else BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                    if (type == BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT && c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE == 0)
+                        type = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                    if (type == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE && c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE == 0)
+                        type = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                    g.writeCharacteristic(c, op.bytes, type) == BluetoothGatt.GATT_SUCCESS
+                }
+                is Op.Notify -> {
+                    val c = chars[op.key] ?: continue
+                    g.setCharacteristicNotification(c, true)
+                    val d = c.getDescriptor(CCCD) ?: continue
+                    val v = if (c.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0)
+                        BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE else BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+                    g.writeDescriptor(d, v) == BluetoothGatt.GATT_SUCCESS
+                }
+                is Op.Read -> {
+                    val c = chars[op.key] ?: continue
+                    if (c.properties and BluetoothGattCharacteristic.PROPERTY_READ == 0) continue
+                    g.readCharacteristic(c)
+                }
+            }
+            if (started) {
+                busy = true
+                busySince = SystemClock.elapsedRealtime()
+                return
+            }
+        }
+    }
+
+    // ================= Battito: ripete il comando ruote ogni 50 ms =================
+
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            if (!isReady) return
+            tick()
+            main.postDelayed(this, 50)
+        }
+    }
+
+    private val batteryPoll = object : Runnable {
+        override fun run() {
+            if (!isReady) return
+            enqueue(Op.Read("fed8"))
+            main.postDelayed(this, 30_000)
+        }
+    }
+
+    private val cliffOk get() = cliff.all { it != 0 }
+    private val frontBlocked: Boolean
+        get() {
+            val near = SystemClock.elapsedRealtime() - frontDistanceAt < 600 && (frontDistance?.let { it in 1..44 } ?: false)
+            return !cliffOk || near
+        }
+
+    private fun tick() {
+        tickCount++
+        val now = SystemClock.elapsedRealtime()
+        if (now > motionDeadline) { speed = 0; turn = 0 }
+        var s = speed
+        var t = turn
+        if (lifted) { s = 0; t = 0 }
+        if (s > 0 && frontBlocked) s = 0
+        if (s < 0 && (cliff[2] == 0 || cliff[3] == 0)) s = 0
+        val zero = s == 0 && t == 0
+        // Fermo: manda "00 00" ogni 250 ms per tenere viva la connessione.
+        if (zero && lastSentZero && tickCount % 5 != 0) return
+        // Se la coda è piena non accumula comandi vecchi.
+        if (busy || queue.isNotEmpty()) return
+        write("fed0", byteArrayOf(clamp(s).toByte(), clamp(t).toByte()), withResponse = false)
+        lastSentZero = zero
+    }
+
+    private fun clamp(v: Int) = max(-127, min(127, v))
+
+    // ================= Comandi =================
+
+    /** Muove per un po'. speed e turn da -127 a 127 (turn positivo = sinistra). */
+    fun move(speed: Int, turn: Int, seconds: Double) {
+        val cap = max(10, min(127, prefs.maxSpeed))
+        this.speed = max(-cap, min(cap, speed))
+        this.turn = max(-cap, min(cap, turn))
+        motionDeadline = SystemClock.elapsedRealtime() + (max(0.05, min(seconds, 10.0)) * 1000).toLong()
+    }
+
+    fun stop() {
+        gestureToken++
+        exploring = false
+        speed = 0; turn = 0
+        motionDeadline = 0
+    }
+
+    /** 0 = testa in su, 255 = in giù. */
+    fun setHead(v: Int) = write("fed1", byteArrayOf(max(0, min(255, v)).toByte()), withResponse = false)
+
+    fun setLight(level: Int) = write("fed2", byteArrayOf(max(0, min(255, level)).toByte()))
+
+    fun play(g: Gesture) {
+        if (!isReady) return
+        stop()
+        val token = gestureToken
+        val c = prefs.headCenter
+        val steps = ArrayList<Pair<Long, () -> Unit>>()
+        var t = 0L
+        fun head(v: Int, after: Long) { t += after; steps += t to { setHead(v) } }
+        fun drive(s: Int, tr: Int, dur: Double, after: Long) { t += after; steps += t to { move(s, tr, dur) } }
+
+        when (g) {
+            Gesture.YES -> { head(c - 60, 0); head(c + 60, 220); head(c - 60, 220); head(c + 60, 220); head(c, 220) }
+            Gesture.NO -> { drive(0, 40, .16, 0); drive(0, -40, .16, 200); drive(0, 40, .16, 200); drive(0, -40, .16, 200) }
+            Gesture.LOOK_AROUND -> { head(c - 80, 0); drive(0, 32, .35, 300); drive(0, -32, .7, 600); drive(0, 32, .35, 900); head(c + 60, 500); head(c, 500) }
+            Gesture.DANCE -> { for (i in 0 until 6) { drive(0, if (i % 2 == 0) 50 else -50, .22, if (i == 0) 0 else 260); head(if (i % 2 == 0) c - 50 else c + 40, 20) }; head(c, 300) }
+            Gesture.WIGGLE -> for (i in 0 until 4) drive(0, if (i % 2 == 0) 35 else -35, .14, if (i == 0) 0 else 170)
+            Gesture.SPIN -> drive(0, 55, 1.8, 0)
+            Gesture.FORWARD -> drive(35, 0, .8, 0)
+            Gesture.BACK -> drive(-30, 0, .6, 0)
+            Gesture.TURN_LEFT -> drive(0, 42, .5, 0)
+            Gesture.TURN_RIGHT -> drive(0, -42, .5, 0)
+            Gesture.LOOK_UP -> { head(max(0, c - 100), 0); head(c, 2500) }
+            Gesture.LOOK_DOWN -> { head(min(255, c + 90), 0); head(c, 2500) }
+            Gesture.EXCITED -> { drive(40, 0, .14, 0); drive(-40, 0, .14, 180); drive(40, 0, .14, 180); drive(-40, 0, .14, 180); head(c - 60, 100); head(c, 300) }
+            Gesture.REST -> head(min(255, c + 90), 0)
+            Gesture.CENTER -> head(c, 0)
+            Gesture.EXPLORE -> { explore(30); return }
+        }
+        for ((at, action) in steps) main.postDelayed({ if (gestureToken == token && isReady) action() }, at)
+    }
+
+    // ================= Esplorazione semplice =================
+    // Va dritto; se trova un bordo o un ostacolo fa retromarcia e gira a caso. (La mappa arriva nella fase 2.)
+
+    private enum class Ex { FORWARD, BACKING, TURNING }
+    private var exState = Ex.FORWARD
+    private var exUntil = 0L
+    private var exEnd = 0L
+
+    fun explore(seconds: Int) {
+        if (!isReady) return
+        stop()
+        exploring = true
+        exState = Ex.FORWARD
+        exEnd = SystemClock.elapsedRealtime() + seconds * 1000L
+        exUntil = SystemClock.elapsedRealtime() + Random.nextLong(2000, 4000)
+        setHead(min(255, prefs.headCenter + 25))
+        val token = gestureToken
+        val loop = object : Runnable {
+            override fun run() {
+                if (!exploring || gestureToken != token || !isReady || lifted) { endExplore(); return }
+                val now = SystemClock.elapsedRealtime()
+                if (now > exEnd) { endExplore(); return }
+                when (exState) {
+                    Ex.FORWARD -> when {
+                        frontBlocked -> { exState = Ex.BACKING; exUntil = now + 450; move(-26, 0, .45) }
+                        now > exUntil -> { exState = Ex.TURNING; exUntil = now + Random.nextLong(300, 900); turnDir = if (Random.nextBoolean()) 1 else -1 }
+                        else -> move(30, 0, .3)
+                    }
+                    Ex.BACKING -> if (now > exUntil) { exState = Ex.TURNING; exUntil = now + Random.nextLong(500, 1200); turnDir = if (Random.nextBoolean()) 1 else -1 }
+                    Ex.TURNING -> if (now > exUntil) { exState = Ex.FORWARD; exUntil = now + Random.nextLong(2000, 4000) } else move(0, 40 * turnDir, .25)
+                }
+                main.postDelayed(this, 100)
+            }
+        }
+        main.post(loop)
+    }
+
+    private var turnDir = 1
+
+    private fun endExplore() {
+        if (!exploring) return
+        exploring = false
+        speed = 0; turn = 0
+        setHead(prefs.headCenter)
+    }
+
+    // ================= Sensori =================
+
+    private fun handle(key: String, b: ByteArray) {
+        if (b.isEmpty()) return
+        val u = b.map { it.toInt() and 0xFF }
+        if (key == "fed8") {
+            battery = u[0]
+            if (u.size >= 2) charging = u[1] == 1
+            return
+        }
+        if (key != "fed9") return
+        when (u[0]) {
+            0x05 -> if (u.size == 1) onEvent?.invoke(LooiEvent.Docked(true))
+            0x06 -> if (u.size == 1) onEvent?.invoke(LooiEvent.Docked(false))
+            0x01 -> if (u.size >= 5) updateCliff(intArrayOf(u[1], u[2], u[3], u[4]))
+            0x09 -> if (u.size >= 2 && u[1] == 1) onEvent?.invoke(LooiEvent.TouchLeft)
+            0x0A -> if (u.size >= 2 && u[1] == 1) onEvent?.invoke(LooiEvent.TouchRight)
+            0x12 -> {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastFrontTouch > 1500) onEvent?.invoke(LooiEvent.TouchFront)
+                lastFrontTouch = now
+            }
+            0x0B -> if (u.size >= 2) charging = u[1] == 1
+            0x0E -> if (u.size >= 3) {
+                frontDistance = u[1] or (u[2] shl 8)
+                frontDistanceAt = SystemClock.elapsedRealtime()
+            }
+        }
+    }
+
+    private fun updateCliff(c: IntArray) {
+        val wasOk = cliffOk
+        val wasLifted = lifted
+        val moving = SystemClock.elapsedRealtime() < motionDeadline
+        cliff = c
+        val allZero = c.all { it == 0 }
+        lifted = allZero
+        if (allZero && !wasLifted) {
+            stop()
+            onEvent?.invoke(LooiEvent.Lifted)
+        } else if (wasLifted && !allZero && cliffOk) {
+            onEvent?.invoke(LooiEvent.PutDown)
+        } else if (!allZero && !cliffOk && wasOk && moving) {
+            if (speed > 0) speed = 0
+            if (!exploring) onEvent?.invoke(LooiEvent.Edge)
+        }
+    }
+
+    companion object {
+        private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        fun shortUuid(u: UUID): String {
+            val s = u.toString().lowercase()
+            return if (s.startsWith("0000") && s.endsWith("-0000-1000-8000-00805f9b34fb")) s.substring(4, 8) else s
+        }
+    }
+}

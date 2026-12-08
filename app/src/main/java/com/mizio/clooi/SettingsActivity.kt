@@ -1,0 +1,168 @@
+package com.mizio.clooi
+
+import android.graphics.Color
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Switch
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import kotlin.concurrent.thread
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** Impostazioni, costruite via codice per restare semplici. */
+class SettingsActivity : ComponentActivity() {
+
+    private lateinit var prefs: Prefs
+    private lateinit var col: LinearLayout
+    private var voice: Voice? = null
+    private val accent = Color.parseColor("#5FF5E0")
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        prefs = Prefs(this)
+        val scroll = ScrollView(this)
+        col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(20), dp(20), dp(40)) }
+        scroll.addView(col)
+        setContentView(scroll)
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { v, ins ->
+            val b = ins.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(0, b.top, 0, b.bottom); ins
+        }
+
+        title("Clooi")
+        note("Tocca la faccia per parlare. Toccare la testa del robot fa lo stesso. Tieni premuta la faccia per fermare tutto.")
+
+        section("Nome del robot")
+        edit(prefs.robotName, "Clooi") { prefs.robotName = it }
+
+        section("Cervello")
+        val modes = listOf("gratis" to "Solo gratis (Gemini Nano sul telefono)",
+            "ibrido" to "Ibrido: Nano per chiacchierare, Claude per le domande vere",
+            "claude" to "Sempre Claude")
+        val rg = RadioGroup(this)
+        modes.forEachIndexed { i, (k, label) ->
+            rg.addView(RadioButton(this).apply { id = 100 + i; text = label; setTextColor(Color.WHITE); isChecked = prefs.mode == k })
+        }
+        rg.setOnCheckedChangeListener { _, id -> prefs.mode = modes[id - 100].first }
+        col.addView(rg)
+
+        section("Chiave API di Claude")
+        note("Si crea su console.anthropic.com (a consumo, pochi centesimi al mese con l'uso ibrido).")
+        edit(prefs.claudeKey, "sk-ant-…", password = true) { prefs.claudeKey = it }
+        section("Modello Claude")
+        note("claude-haiku-5-5 è veloce ed economico; claude-sonnet-5-5 è più intelligente ma costa di più.")
+        edit(prefs.claudeModel, "claude-haiku-5-5") { prefs.claudeModel = it }
+
+        section("Voce")
+        note("Server Kokoro sul NAS (es. http://192.168.1.50:8880). Se vuoto o spento usa la voce Google del telefono.")
+        edit(prefs.voiceUrl, "http://indirizzo-nas:8880") { prefs.voiceUrl = it }
+        val vg = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        listOf("if_sara" to "Sara", "im_nicola" to "Nicola").forEachIndexed { i, (k, l) ->
+            vg.addView(RadioButton(this).apply { id = 200 + i; text = l; setTextColor(Color.WHITE); isChecked = prefs.voiceName == k })
+        }
+        vg.setOnCheckedChangeListener { _, id -> prefs.voiceName = if (id == 200) "if_sara" else "im_nicola" }
+        col.addView(vg)
+        slider("Tono", 80, 150, (prefs.pitch * 100).toInt(), { "%.2f".format(it / 100f) }) { prefs.pitch = it / 100f }
+        slider("Velocità", 60, 130, (prefs.speed * 100).toInt(), { "%.2f".format(it / 100f) }) { prefs.speed = it / 100f }
+        button("Prova la voce") {
+            if (voice == null) voice = Voice(this, prefs)
+            voice?.speak("Ciao! Sono ${prefs.robotName}. Ti piace questa voce?")
+        }
+        button("Prova il server del NAS") { testServer(it) }
+
+        section("Comportamento")
+        switch("Ascolto continuo (dopo aver risposto riascolta da solo)", prefs.continuousListening) { prefs.continuousListening = it }
+        switch("Movimenti spontanei quando nessuno gli parla", prefs.idleMoves) { prefs.idleMoves = it }
+        slider("Velocità massima ruote", 10, 127, prefs.maxSpeed, { "$it" }) { prefs.maxSpeed = it }
+        slider("Testa dritta (calibrazione)", 0, 255, prefs.headCenter, { "$it" }) { prefs.headCenter = it }
+        button("Rifai il collegamento Bluetooth da zero") {
+            prefs.handshakeVariant = 0
+            (it as Button).text = "Fatto: riavvia l'app"
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        voice?.shutdown()
+    }
+
+    private fun testServer(v: View) {
+        val b = v as Button
+        val url = prefs.voiceUrl
+        if (url.isBlank()) { b.text = "Prima inserisci l'indirizzo"; return }
+        b.text = "Provo…"
+        thread {
+            val ok = try {
+                val c = URL("$url/health").openConnection() as HttpURLConnection
+                c.connectTimeout = 3000; c.readTimeout = 3000
+                c.responseCode == 200
+            } catch (_: Exception) { false }
+            runOnUiThread { b.text = if (ok) "Server voce OK ✓" else "Il server non risponde ✗" }
+        }
+    }
+
+    // ---- mattoncini UI ----
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun title(t: String) = col.addView(TextView(this).apply { text = t; textSize = 26f; setTextColor(accent); setPadding(0, 0, 0, dp(8)) })
+
+    private fun section(t: String) = col.addView(TextView(this).apply { text = t; textSize = 17f; setTextColor(accent); setPadding(0, dp(22), 0, dp(4)) })
+
+    private fun note(t: String) = col.addView(TextView(this).apply { text = t; textSize = 13f; setTextColor(Color.parseColor("#99FFFFFF")) })
+
+    private fun edit(value: String, hint: String, password: Boolean = false, save: (String) -> Unit) {
+        val e = EditText(this).apply {
+            setText(value); this.hint = hint; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); isSingleLine = true
+            inputType = if (password) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setOnFocusChangeListener { _, has -> if (!has) save(text.toString()) }
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) { save(s.toString()) }
+            })
+        }
+        col.addView(e, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    private fun slider(label: String, min: Int, max: Int, value: Int, fmt: (Int) -> String, save: (Int) -> Unit) {
+        val t = TextView(this).apply { setTextColor(Color.WHITE); setPadding(0, dp(10), 0, 0) }
+        fun show(v: Int) { t.text = "$label: ${fmt(v)}" }
+        show(value)
+        val s = SeekBar(this).apply {
+            this.min = min; this.max = max; progress = value.coerceIn(min, max)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) { show(p); if (fromUser) save(p) }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        col.addView(t); col.addView(s)
+    }
+
+    private fun switch(label: String, value: Boolean, save: (Boolean) -> Unit) {
+        @Suppress("UseSwitchCompatOrMaterialCode")
+        val s = Switch(this).apply {
+            text = label; setTextColor(Color.WHITE); isChecked = value; setPadding(0, dp(8), 0, dp(8))
+            setOnCheckedChangeListener { _, c -> save(c) }
+        }
+        col.addView(s)
+    }
+
+    private fun button(label: String, onClick: (View) -> Unit) {
+        val b = Button(this).apply { text = label; isAllCaps = false; gravity = Gravity.CENTER; setOnClickListener(onClick) }
+        col.addView(b, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+    }
+}

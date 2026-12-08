@@ -1,0 +1,8 @@
+# Server voce di Clooi. In Container Station: Crea > Applicazione, incolla questo file.
+services:
+  clooi-voce:
+    image: ghcr.io/mizioromano/clooi-voce:latest
+    container_name: clooi-voce
+    ports:
+      - "8880:8880"
+    restart: unless-stopped

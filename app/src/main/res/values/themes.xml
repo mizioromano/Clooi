@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Looi" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#5FF5E0</item>
+        <item name="android:colorPrimary">#0B1F1D</item>
+        <item name="android:windowBackground">#101414</item>
+        <item name="android:statusBarColor">#101414</item>
+        <item name="android:navigationBarColor">#101414</item>
+    </style>
+
+    <style name="Theme.Looi.Face">
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:statusBarColor">#000000</item>
+        <item name="android:navigationBarColor">#000000</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+</resources>
