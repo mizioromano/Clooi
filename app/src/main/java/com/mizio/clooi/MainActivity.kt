@@ -66,7 +66,7 @@ class MainActivity : ComponentActivity(), Body {
         ears = Ears(this)
         eyes = Eyes(this)
         nano = NanoBrain(prefs)
-        brain = Brain(prefs, nano, ClaudeBrain(prefs))
+        brain = Brain(prefs, nano, GeminiCloudBrain(prefs), ClaudeBrain(prefs))
 
         findViewById<ImageButton>(R.id.settings).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
@@ -134,7 +134,8 @@ class MainActivity : ComponentActivity(), Body {
     private fun refreshStatus() {
         val bat = robot.battery?.let { " · batteria $it%" } ?: ""
         val mode = when (prefs.mode) { "gratis" -> "solo gratis"; "claude" -> "solo Claude"; else -> "ibrido" }
-        statusView.text = "$robotStatus$bat\n$nanoStatus · $mode"
+        val free = if (!nano.available && prefs.geminiKey.isNotBlank()) " · uso Gemini gratis via internet" else ""
+        statusView.text = "$robotStatus$bat\n$nanoStatus$free · $mode"
     }
 
     // ================= Conversazione =================

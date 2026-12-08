@@ -49,8 +49,8 @@ class SettingsActivity : ComponentActivity() {
         edit(prefs.robotName, "Clooi") { prefs.robotName = it }
 
         section("Cervello")
-        val modes = listOf("gratis" to "Solo gratis (Gemini Nano sul telefono)",
-            "ibrido" to "Ibrido: Nano per chiacchierare, Claude per le domande vere",
+        val modes = listOf("gratis" to "Solo gratis (Gemini Nano o Gemini gratuito)",
+            "ibrido" to "Ibrido: Gemini gratis per chiacchierare, Claude per le domande vere",
             "claude" to "Sempre Claude")
         val rg = RadioGroup(this)
         modes.forEachIndexed { i, (k, label) ->
@@ -58,6 +58,12 @@ class SettingsActivity : ComponentActivity() {
         }
         rg.setOnCheckedChangeListener { _, id -> prefs.mode = modes[id - 100].first }
         col.addView(rg)
+
+        section("Chiave gratuita di Gemini")
+        note("Serve se Gemini Nano sul telefono non è disponibile. Si crea gratis su aistudio.google.com → Get API key. Ha un limite di domande al giorno, più che sufficiente per un robottino.")
+        edit(prefs.geminiKey, "AIza…", password = true) { prefs.geminiKey = it }
+        note("Modello Gemini (lascia così se non sai):")
+        edit(prefs.geminiModel, "gemini-3.1-flash-lite") { prefs.geminiModel = it }
 
         note("Se Gemini Nano risulta non disponibile: aggiorna AICore e Private Compute Services dal Play Store, poi riapri l'app.")
         button("Apri AICore nel Play Store") { openStore("com.google.android.aicore") }

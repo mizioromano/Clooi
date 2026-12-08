@@ -49,30 +49,13 @@ class NanoBrain(private val prefs: Prefs) {
 
     fun forget() = history.clear()
 
-    suspend fun think(userText: String, body: Body): Result {
-        val name = prefs.robotName
-        val prompt = buildString {
-            appendLine(Brain.persona(name))
-            appendLine("Adesso è ${Brain.now()}. ${body.statusLine()}")
-            appendLine()
-            appendLine("Rispondi SOLO con un oggetto JSON su una riga, così:")
-            appendLine("""{"testo":"cosa dici","faccia":"felice","gesto":"","serve_claude":false}""")
-            appendLine("faccia: una tra ${Expression.keys.joinToString(", ")}.")
-            appendLine("gesto: vuoto oppure uno tra ${Gesture.keys.joinToString(", ")}. Usa un gesto quando ti chiedono di muoverti o quando è divertente.")
-            appendLine("serve_claude: true se la domanda richiede conoscenze precise, calcoli, consigli seri, notizie, ragionamenti lunghi o di vedere con la fotocamera; in quel caso testo può essere vuoto. false per saluti, chiacchiere, battute, emozioni e comandi di movimento.")
-            if (history.isNotEmpty()) {
-                appendLine()
-                appendLine("Conversazione recente:")
-                history.forEach { appendLine(it) }
-            }
-            appendLine()
-            appendLine("Utente: $userText")
-        }
+    suspend fun think(userText: String, body: Body, canEscalate: Boolean): Result {
+        val prompt = buildPrompt(prefs.robotName, userText, body, history, canEscalate)
         val response = model.generateContent(generateContentRequest(TextPart(prompt)) {
             temperature = 0.7f
         })
         val raw = response.candidates.firstOrNull()?.text?.trim().orEmpty()
-        val parsed = parse(raw)
+        val parsed = parse(raw, "Gemini Nano")
         if (!parsed.needsClaude && parsed.reply.text.isNotBlank()) remember(userText, parsed.reply.text)
         return parsed
     }
@@ -83,21 +66,42 @@ class NanoBrain(private val prefs: Prefs) {
         while (history.size > 8) history.removeFirst()
     }
 
-    private fun parse(raw: String): Result {
-        val start = raw.indexOf('{')
-        val end = raw.lastIndexOf('}')
-        if (start >= 0 && end > start) {
-            try {
-                val j = JSONObject(raw.substring(start, end + 1))
-                val text = j.optString("testo")
-                val needs = j.optBoolean("serve_claude", false)
-                return Result(
-                    Reply(text, Expression.from(j.optString("faccia")), Gesture.from(j.optString("gesto")), "Gemini Nano"),
-                    needs || text.isBlank()
-                )
-            } catch (_: Exception) {}
+    companion object {
+        fun buildPrompt(name: String, userText: String, body: Body, history: Collection<String>, canEscalate: Boolean) = buildString {
+            appendLine(Brain.persona(name))
+            appendLine("Adesso è ${Brain.now()}. ${body.statusLine()}")
+            appendLine()
+            appendLine("Rispondi SOLO con un oggetto JSON su una riga, così:")
+            appendLine("""{"testo":"cosa dici","faccia":"felice","gesto":"","serve_claude":false}""")
+            appendLine("faccia: una tra ${Expression.keys.joinToString(", ")}.")
+            appendLine("gesto: vuoto oppure uno tra ${Gesture.keys.joinToString(", ")}. Usa un gesto quando ti chiedono di muoverti o quando è divertente.")
+            if (canEscalate) appendLine("serve_claude: true se la domanda richiede conoscenze precise, calcoli, consigli seri, notizie, ragionamenti lunghi o di vedere con la fotocamera; in quel caso testo può essere vuoto. false per saluti, chiacchiere, battute, emozioni e comandi di movimento.")
+            else appendLine("serve_claude: sempre false. Rispondi tu a tutto, al meglio che puoi.")
+            if (history.isNotEmpty()) {
+                appendLine()
+                appendLine("Conversazione recente:")
+                history.forEach { appendLine(it) }
+            }
+            appendLine()
+            appendLine("Utente: $userText")
         }
-        val clean = raw.replace(Regex("[{}\"]"), "").trim()
-        return Result(Reply(clean, null, null, "Gemini Nano"), clean.isBlank())
+
+        fun parse(raw: String, source: String): Result {
+            val start = raw.indexOf('{')
+            val end = raw.lastIndexOf('}')
+            if (start >= 0 && end > start) {
+                try {
+                    val j = JSONObject(raw.substring(start, end + 1))
+                    val text = j.optString("testo")
+                    val needs = j.optBoolean("serve_claude", false)
+                    return Result(
+                        Reply(text, Expression.from(j.optString("faccia")), Gesture.from(j.optString("gesto")), source),
+                        needs || text.isBlank()
+                    )
+                } catch (_: Exception) {}
+            }
+            val clean = raw.replace(Regex("[{}\"]"), "").trim()
+            return Result(Reply(clean, null, null, source), clean.isBlank())
+        }
     }
 }

@@ -15,6 +15,15 @@ class Prefs(ctx: Context) {
         get() = sp.getString("claudeKey", "") ?: ""
         set(v) = sp.edit().putString("claudeKey", v.trim()).apply()
 
+    /** Chiave gratuita di Google AI Studio (aistudio.google.com) per Gemini via internet. */
+    var geminiKey: String
+        get() = sp.getString("geminiKey", "") ?: ""
+        set(v) = sp.edit().putString("geminiKey", v.trim()).apply()
+
+    var geminiModel: String
+        get() = sp.getString("geminiModel", "gemini-3.1-flash-lite") ?: "gemini-3.1-flash-lite"
+        set(v) = sp.edit().putString("geminiModel", v.trim()).apply()
+
     var claudeModel: String
         get() = sp.getString("claudeModel", "claude-haiku-5-5") ?: "claude-haiku-5-5"
         set(v) = sp.edit().putString("claudeModel", v.trim()).apply()

@@ -21,39 +21,58 @@ interface Body {
 }
 
 /**
- * Smista le domande: Gemini Nano (gratis, sul telefono) per le chiacchiere,
- * Claude per le domande vere o per "guardare" con la fotocamera.
+ * Smista le domande.
+ * Cervello gratis: Gemini Nano sul telefono se c'è, altrimenti Gemini via internet (chiave gratuita).
+ * Claude: per le domande vere (modalità ibrida) o sempre (modalità Claude).
  */
-class Brain(private val prefs: Prefs, private val nano: NanoBrain, private val claude: ClaudeBrain) {
+class Brain(
+    private val prefs: Prefs,
+    private val nano: NanoBrain,
+    private val cloud: GeminiCloudBrain,
+    private val claude: ClaudeBrain
+) {
 
     private val visionWords = listOf("cosa vedi", "che vedi", "guarda", "guardami", "foto", "chi sono", "chi c'è",
-        "com'è", "come sono vestito", "cosa ho in mano", "leggi", "di che colore")
+        "come sono vestito", "cosa ho in mano", "leggi", "di che colore")
+
+    val freeBrainName: String
+        get() = when {
+            nano.available -> "Gemini Nano"
+            cloud.available -> "Gemini gratis"
+            else -> "nessuno"
+        }
 
     suspend fun think(userText: String, body: Body): Reply {
         val mode = prefs.mode
         val hasClaude = prefs.claudeKey.isNotBlank()
-        val lower = userText.lowercase(Locale.ITALIAN)
-        val wantsVision = visionWords.any { lower.contains(it) }
+        val wantsVision = visionWords.any { userText.lowercase(Locale.ITALIAN).contains(it) }
+        val canEscalate = mode == "ibrido" && hasClaude
 
-        if (mode == "claude" || (mode == "ibrido" && wantsVision && hasClaude)) {
-            if (hasClaude) return claude.think(userText, body)
+        if (mode == "claude" && hasClaude) return claude.think(userText, body)
+        if (canEscalate && wantsVision) return claude.think(userText, body)
+
+        // 1) Gemini Nano sul telefono (non sa guardare le foto)
+        if (nano.available && !(wantsVision && cloud.available)) {
+            val r = try { nano.think(userText, body, canEscalate) } catch (_: Exception) { null }
+            if (r != null && !r.needsClaude && r.reply.text.isNotBlank()) return r.reply
+            if (r != null && r.needsClaude && canEscalate) return claude.think(userText, body)
         }
-        if (nano.available) {
-            val r = try { nano.think(userText, body) } catch (e: Exception) { null }
-            if (r != null && !(mode == "ibrido" && r.needsClaude && hasClaude)) return r.reply
+        // 2) Gemini via internet, gratis
+        if (cloud.available) {
+            val r = cloud.think(userText, body, canEscalate, wantsVision)
+            if (r.needsClaude && canEscalate) return claude.think(userText, body)
+            if (r.reply.text.isNotBlank()) return r.reply
         }
-        if (mode != "gratis" && hasClaude) return claude.think(userText, body)
-        if (!nano.available) {
-            return Reply(
-                if (hasClaude) "Il mio cervello gratuito non è disponibile, attiva la modalità ibrida."
-                else "Non ho ancora un cervello! Il telefono non mi dà Gemini Nano, quindi per ora mi serve la chiave di Claude nelle impostazioni.",
-                Expression.CONFUSED
-            )
-        }
-        return Reply("Questa è troppo difficile per me. Con la modalità ibrida potrei chiedere a Claude!", Expression.CONFUSED)
+        // 3) Claude come ultima spiaggia
+        if (hasClaude && mode != "gratis") return claude.think(userText, body)
+
+        return Reply(
+            "Non ho ancora un cervello! Il telefono non mi dà Gemini Nano: metti la chiave gratuita di Gemini o quella di Claude nelle impostazioni.",
+            Expression.CONFUSED
+        )
     }
 
-    fun forget() { nano.forget(); claude.forget() }
+    fun forget() { nano.forget(); cloud.forget(); claude.forget() }
 
     companion object {
         fun now(): String = SimpleDateFormat("EEEE d MMMM yyyy, 'ore' HH:mm", Locale.ITALIAN).format(Date())
