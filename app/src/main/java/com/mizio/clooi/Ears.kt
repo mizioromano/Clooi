@@ -50,6 +50,7 @@ class Ears(private val ctx: Context) {
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
         }
+        listening = true
         r.startListening(i)
     }
 

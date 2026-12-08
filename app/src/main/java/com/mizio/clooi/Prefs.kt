@@ -52,6 +52,11 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("continuous", false)
         set(v) = sp.edit().putBoolean("continuous", v).apply()
 
+    /** Sempre in ascolto della parola di attivazione (il nome del robot). */
+    var wakeWordOn: Boolean
+        get() = sp.getBoolean("wakeWord", true)
+        set(v) = sp.edit().putBoolean("wakeWord", v).apply()
+
     /** Ogni tanto si guarda intorno o si muove da solo. */
     var idleMoves: Boolean
         get() = sp.getBoolean("idleMoves", true)

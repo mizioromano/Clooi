@@ -22,6 +22,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.14.3"
+      - name: Modello vocale italiano per la parola di attivazione (Vosk)
+        run: |
+          curl -sSL -o model.zip https://alphacephei.com/vosk/models/vosk-model-small-it-0.22.zip
+          unzip -q model.zip
+          mkdir -p app/src/main/assets
+          rm -rf app/src/main/assets/model-it
+          mv vosk-model-small-it-0.22 app/src/main/assets/model-it
+          echo "small-it-0.22" > app/src/main/assets/model-it/uuid
       - name: Compila
         run: gradle assembleRelease --no-daemon --stacktrace
       - name: Rinomina

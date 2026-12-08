@@ -7,3 +7,4 @@ local.properties
 __pycache__/
 server/*.onnx
 server/*.bin
+app/src/main/assets/model-it/

@@ -34,6 +34,9 @@ class MainActivity : ComponentActivity(), Body {
     private lateinit var eyes: Eyes
     private lateinit var nano: NanoBrain
     private lateinit var brain: Brain
+    private lateinit var wake: WakeWord
+    private var wakeState = ""
+    private val tone by lazy { android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 70) }
 
     private val main = Handler(Looper.getMainLooper())
     private var robotStatus = "…"
@@ -66,6 +69,12 @@ class MainActivity : ComponentActivity(), Body {
         ears = Ears(this)
         eyes = Eyes(this)
         nano = NanoBrain(prefs)
+        wake = WakeWord(this, prefs)
+        wake.onState = { wakeState = it; refreshStatus() }
+        wake.onWake = {
+            try { tone.startTone(android.media.ToneGenerator.TONE_PROP_ACK, 150) } catch (_: Exception) {}
+            listen()
+        }
         brain = Brain(prefs, nano, GeminiCloudBrain(prefs), ClaudeBrain(prefs))
 
         findViewById<ImageButton>(R.id.settings).setOnClickListener {
@@ -98,6 +107,8 @@ class MainActivity : ComponentActivity(), Body {
             robotStatus = "Manca il permesso Bluetooth"
         }
         checkNano()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) wake.load()
+        main.post(wakeLoop)
         main.postDelayed(idleLoop, 30_000)
         refreshStatus()
         say("Ciao! Toccami la faccia per parlare con me.", Expression.HAPPY)
@@ -123,8 +134,26 @@ class MainActivity : ComponentActivity(), Body {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        wake.pause()
+    }
+
+    /** Tiene acceso l'orecchio per "Clooi" solo quando il microfono è libero e lui non sta parlando. */
+    private val wakeLoop = object : Runnable {
+        override fun run() {
+            val should = prefs.wakeWordOn && wake.ready && !ears.listening && !voice.speaking &&
+                thinkingJob?.isActive != true && !listenPending &&
+                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+            if (should && !wake.running) { wake.resume(); refreshStatus() }
+            else if (!should && wake.running) { wake.pause(); refreshStatus() }
+            main.postDelayed(this, 400)
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        wake.destroy()
         main.removeCallbacksAndMessages(null)
         ears.cancel()
         voice.shutdown()
@@ -135,7 +164,13 @@ class MainActivity : ComponentActivity(), Body {
         val bat = robot.battery?.let { " · batteria $it%" } ?: ""
         val mode = when (prefs.mode) { "gratis" -> "solo gratis"; "claude" -> "solo Claude"; else -> "ibrido" }
         val free = if (!nano.available && prefs.geminiKey.isNotBlank()) " · uso Gemini gratis via internet" else ""
-        statusView.text = "$robotStatus$bat\n$nanoStatus$free · $mode"
+        val ear = when {
+            !prefs.wakeWordOn -> ""
+            wake.running -> " · 👂 dì «${prefs.robotName}»"
+            wakeState.isNotEmpty() && wakeState != "pronto" -> " · orecchio: $wakeState"
+            else -> ""
+        }
+        statusView.text = "$robotStatus$bat$ear\n$nanoStatus$free · $mode"
     }
 
     // ================= Conversazione =================
@@ -145,6 +180,14 @@ class MainActivity : ComponentActivity(), Body {
         voice.stop()
         robot.stop()
         lastActivity = SystemClock.elapsedRealtime()
+        wake.pause()
+        listenPending = true
+        main.postDelayed({ listenPending = false; startEars() }, 300)
+    }
+
+    private var listenPending = false
+
+    private fun startEars() {
         ears.listen(
             onStart = { face.expression = Expression.LISTENING; face.lookAt(0f, 0f); caption.text = "Ti ascolto…" },
             onText = { text -> caption.text = "« $text »"; answer(text) },
@@ -177,6 +220,7 @@ class MainActivity : ComponentActivity(), Body {
     }
 
     private fun say(text: String, expr: Expression, source: String = "", continueAfter: Boolean = false) {
+        wake.pause()
         face.expression = expr
         caption.text = text
         if (source.isNotEmpty()) { nanoStatus = nanoStatus.substringBefore(" · ultimo:") + " · ultimo: $source"; refreshStatus() }

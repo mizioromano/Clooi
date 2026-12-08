@@ -43,7 +43,7 @@ class SettingsActivity : ComponentActivity() {
         }
 
         title("Clooi")
-        note("Tocca la faccia per parlare. Toccare la testa del robot fa lo stesso. Tieni premuta la faccia per fermare tutto.")
+        note("Dì il suo nome (es. «Clooi!»), aspetta il bip e parla. Oppure tocca la faccia. Toccare la testa del robot fa lo stesso. Tieni premuta la faccia per fermare tutto.")
 
         section("Nome del robot")
         edit(prefs.robotName, "Clooi") { prefs.robotName = it }
@@ -94,6 +94,7 @@ class SettingsActivity : ComponentActivity() {
         button("Prova il server del NAS") { testServer(it) }
 
         section("Comportamento")
+        switch("Sempre in ascolto della parola «${prefs.robotName}» (funziona senza internet)", prefs.wakeWordOn) { prefs.wakeWordOn = it }
         switch("Ascolto continuo (dopo aver risposto riascolta da solo)", prefs.continuousListening) { prefs.continuousListening = it }
         switch("Movimenti spontanei quando nessuno gli parla", prefs.idleMoves) { prefs.idleMoves = it }
         slider("Velocità massima ruote", 10, 127, prefs.maxSpeed, { "$it" }) { prefs.maxSpeed = it }
