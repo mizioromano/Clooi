@@ -67,6 +67,11 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("frontBrake", true)
         set(v) = sp.edit().putBoolean("frontBrake", v).apply()
 
+    /** Inverte destra e sinistra se il robot le confonde. */
+    var invertTurn: Boolean
+        get() = sp.getBoolean("invertTurn", false)
+        set(v) = sp.edit().putBoolean("invertTurn", v).apply()
+
     /** Velocità massima delle ruote (10–127). */
     var maxSpeed: Int
         get() = sp.getInt("maxSpeed", 50)

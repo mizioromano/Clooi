@@ -206,6 +206,7 @@ class MainActivity : ComponentActivity(), Body {
         if (lower.contains("fermati") || lower == "stop" || lower.contains("stai fermo")) {
             robot.stop(); say("Ok, sto fermo.", Expression.NEUTRAL); return
         }
+        if (directMove(lower)) return
         if (lower.contains("dimentica") && lower.contains("conversazione")) {
             brain.forget(); say("Fatto, ho dimenticato tutto. Di cosa parlavamo?", Expression.CONFUSED); return
         }
@@ -218,6 +219,27 @@ class MainActivity : ComponentActivity(), Body {
             reply.gesture?.let { gesture(it, reply.seconds) }
             say(reply.text, reply.expression ?: Expression.NEUTRAL, reply.source, continueAfter = true)
         }
+    }
+
+    /**
+     * Comandi di movimento semplici eseguiti subito, senza chiedere all'IA (più veloci e precisi):
+     * "gira a destra", "girati a sinistra di 90 gradi", "vai avanti per 5 secondi", "torna indietro".
+     */
+    private fun directMove(t: String): Boolean {
+        val words = t.split(Regex("\\s+")).size
+        if (words > 9) return false
+        val secs = Regex("(\\d+(?:[.,]\\d+)?)\\s*(secondi|secondo|sec)").find(t)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull()
+        val deg = Regex("(\\d+)\\s*grad").find(t)?.groupValues?.get(1)?.toDoubleOrNull()
+        val turnWord = Regex("\\b(gira|girati|svolta|ruota|voltati|vai)\\b").containsMatchIn(t)
+        // ~90° al secondo con la velocità di sterzo usata dai gesti
+        val turnSecs = secs ?: deg?.let { it / 90.0 } ?: if (t.contains("mezzo giro")) 2.0 else null
+        when {
+            turnWord && t.contains("destra") -> { robot.play(Gesture.TURN_RIGHT, turnSecs); say("Giro a destra!", Expression.HAPPY); return true }
+            turnWord && t.contains("sinistra") -> { robot.play(Gesture.TURN_LEFT, turnSecs); say("Giro a sinistra!", Expression.HAPPY); return true }
+            Regex("\\b(vai |vieni |va )?avanti\\b").containsMatchIn(t) && !t.contains("?") -> { robot.play(Gesture.FORWARD, secs); say("Vado!", Expression.HAPPY); return true }
+            Regex("\\b(torna |vai |fai )?(indietro|retromarcia)\\b").containsMatchIn(t) && !t.contains("?") -> { robot.play(Gesture.BACK, secs); say("Indietro tutta!", Expression.SURPRISED); return true }
+        }
+        return false
     }
 
     private fun say(text: String, expr: Expression, source: String = "", continueAfter: Boolean = false) {

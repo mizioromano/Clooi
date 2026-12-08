@@ -43,11 +43,11 @@ enum class Gesture(val key: String, val label: String, val movesBase: Boolean) {
     LOOK_AROUND("guardati_intorno", "Guardarsi intorno", true),
     DANCE("balla", "Ballare", true),
     WIGGLE("dimenati", "Dimenarsi", true),
-    SPIN("gira", "Giro su sé stesso", true),
+    SPIN("giro_completo", "Giro completo su sé stesso", true),
     FORWARD("avanti", "Avanti", true),
     BACK("indietro", "Indietro", true),
-    TURN_LEFT("sinistra", "Girarsi a sinistra", true),
-    TURN_RIGHT("destra", "Girarsi a destra", true),
+    TURN_LEFT("gira_a_sinistra", "Girarsi a sinistra", true),
+    TURN_RIGHT("gira_a_destra", "Girarsi a destra", true),
     LOOK_UP("guarda_su", "Guardare su", false),
     LOOK_DOWN("guarda_giu", "Guardare giù", false),
     EXCITED("saltella", "Saltellare contento", true),
@@ -460,7 +460,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
     fun move(speed: Int, turn: Int, seconds: Double) {
         val cap = max(10, min(127, prefs.maxSpeed))
         this.speed = max(-cap, min(cap, speed))
-        this.turn = max(-cap, min(cap, turn))
+        this.turn = max(-cap, min(cap, if (prefs.invertTurn) -turn else turn))
         motionDeadline = SystemClock.elapsedRealtime() + (max(0.05, min(seconds, 60.0)) * 1000).toLong()
     }
 

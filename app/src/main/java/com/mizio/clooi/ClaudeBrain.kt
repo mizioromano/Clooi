@@ -26,7 +26,7 @@ class ClaudeBrain(private val prefs: Prefs) {
                 .put("properties", JSONObject().put("gesto", JSONObject().put("type", "string")
                     .put("enum", JSONArray(Gesture.keys)))
                     .put("secondi", JSONObject().put("type", "number")
-                        .put("description", "Durata per avanti, indietro, sinistra, destra, gira (max 60) ed esplora (max 600). Ometti per la durata normale.")))
+                        .put("description", "Durata per avanti, indietro, gira_a_sinistra, gira_a_destra, giro_completo (max 60) ed esplora (max 600). Ometti per la durata normale.")))
                 .put("required", JSONArray().put("gesto"))))
         .put(JSONObject()
             .put("name", "fai_faccia")

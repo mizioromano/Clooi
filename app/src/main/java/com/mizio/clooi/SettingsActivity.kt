@@ -98,6 +98,7 @@ class SettingsActivity : ComponentActivity() {
         switch("Ascolto continuo (dopo aver risposto riascolta da solo)", prefs.continuousListening) { prefs.continuousListening = it }
         switch("Movimenti spontanei quando nessuno gli parla", prefs.idleMoves) { prefs.idleMoves = it }
         switch("Freno ostacoli davanti (spegnilo se si ferma senza motivo; i sensori anti-caduta restano attivi)", prefs.frontBrake) { prefs.frontBrake = it }
+        switch("Inverti destra e sinistra", prefs.invertTurn) { prefs.invertTurn = it }
         slider("Velocità massima ruote", 10, 127, prefs.maxSpeed, { "$it" }) { prefs.maxSpeed = it }
         slider("Testa dritta (calibrazione)", 0, 255, prefs.headCenter, { "$it" }) { prefs.headCenter = it }
         button("Rifai il collegamento Bluetooth da zero") {

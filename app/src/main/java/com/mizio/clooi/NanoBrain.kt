@@ -75,7 +75,7 @@ class NanoBrain(private val prefs: Prefs) {
             appendLine("""{"testo":"cosa dici","faccia":"felice","gesto":"","secondi":0,"serve_claude":false}""")
             appendLine("faccia: una tra ${Expression.keys.joinToString(", ")}.")
             appendLine("gesto: vuoto oppure uno tra ${Gesture.keys.joinToString(", ")}. Usa un gesto quando ti chiedono di muoverti o quando è divertente.")
-            appendLine("secondi: quanto dura il movimento per avanti, indietro, sinistra, destra, gira, esplora (es. \"vai avanti per 5 secondi\" = 5, \"esplora\" = 120); 0 = durata normale. Massimo 60, esplora fino a 600.")
+            appendLine("secondi: quanto dura il movimento per avanti, indietro, gira_a_sinistra, gira_a_destra, giro_completo, esplora (es. \"vai avanti per 5 secondi\" = 5, \"esplora\" = 120); 0 = durata normale. Massimo 60, esplora fino a 600.")
             appendLine("Se ti chiedono di fare un giro e guardare o riconoscere le cose intorno, usa il gesto giro_e_guarda (secondi = durata del giro, normale 60).")
             if (canEscalate) appendLine("serve_claude: true se la domanda richiede conoscenze precise, calcoli, consigli seri, notizie, ragionamenti lunghi o di vedere con la fotocamera; in quel caso testo può essere vuoto. false per saluti, chiacchiere, battute, emozioni e comandi di movimento.")
             else appendLine("serve_claude: sempre false. Rispondi tu a tutto, al meglio che puoi.")
