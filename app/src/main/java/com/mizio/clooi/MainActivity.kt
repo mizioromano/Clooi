@@ -204,7 +204,7 @@ class MainActivity : ComponentActivity(), Body {
         face.expression = Expression.THINKING
         val lower = text.lowercase()
         if (lower.contains("fermati") || lower == "stop" || lower.contains("stai fermo")) {
-            robot.stop(); say("Ok, sto fermo.", Expression.NEUTRAL); return
+            scoutJob?.cancel(); robot.stop(); ack(); return
         }
         if (directMove(lower)) return
         if (lower.contains("dimentica") && lower.contains("conversazione")) {
@@ -217,6 +217,8 @@ class MainActivity : ComponentActivity(), Body {
                 Reply("Ops, il mio cervello ha fatto cilecca. ${e.message ?: ""}", Expression.SAD)
             }
             reply.gesture?.let { gesture(it, reply.seconds) }
+            // Comando eseguito senza niente da dire: solo il bip di conferma.
+            if (reply.text.isBlank() && (reply.gesture != null || reply.source == "Claude")) { ack(); reply.expression?.let { face.expression = it }; return@launch }
             say(reply.text, reply.expression ?: Expression.NEUTRAL, reply.source, continueAfter = true)
         }
     }
@@ -234,12 +236,21 @@ class MainActivity : ComponentActivity(), Body {
         // ~90° al secondo con la velocità di sterzo usata dai gesti
         val turnSecs = secs ?: deg?.let { it / 90.0 } ?: if (t.contains("mezzo giro")) 2.0 else null
         when {
-            turnWord && t.contains("destra") -> { robot.play(Gesture.TURN_RIGHT, turnSecs); say("Giro a destra!", Expression.HAPPY); return true }
-            turnWord && t.contains("sinistra") -> { robot.play(Gesture.TURN_LEFT, turnSecs); say("Giro a sinistra!", Expression.HAPPY); return true }
-            Regex("\\b(vai |vieni |va )?avanti\\b").containsMatchIn(t) && !t.contains("?") -> { robot.play(Gesture.FORWARD, secs); say("Vado!", Expression.HAPPY); return true }
-            Regex("\\b(torna |vai |fai )?(indietro|retromarcia)\\b").containsMatchIn(t) && !t.contains("?") -> { robot.play(Gesture.BACK, secs); say("Indietro tutta!", Expression.SURPRISED); return true }
+            turnWord && t.contains("destra") -> { robot.play(Gesture.TURN_RIGHT, turnSecs); ack(); return true }
+            turnWord && t.contains("sinistra") -> { robot.play(Gesture.TURN_LEFT, turnSecs); ack(); return true }
+            Regex("\\b(vai |vieni |va )?avanti\\b").containsMatchIn(t) && !t.contains("?") -> { robot.play(Gesture.FORWARD, secs); ack(); return true }
+            Regex("\\b(torna |vai |fai )?(indietro|retromarcia)\\b").containsMatchIn(t) && !t.contains("?") -> { robot.play(Gesture.BACK, secs); ack(); return true }
         }
         return false
+    }
+
+    /** Segnale "ricevuto": doppio bip e occhi felici, senza parlare. */
+    private fun ack() {
+        try { tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP2, 180) } catch (_: Exception) {}
+        face.expression = Expression.HAPPY
+        caption.text = ""
+        lastActivity = SystemClock.elapsedRealtime()
+        main.postDelayed({ if (face.expression == Expression.HAPPY && !voice.speaking) face.expression = Expression.NEUTRAL }, 2500)
     }
 
     private fun say(text: String, expr: Expression, source: String = "", continueAfter: Boolean = false) {

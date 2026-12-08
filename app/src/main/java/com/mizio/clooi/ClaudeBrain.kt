@@ -44,7 +44,8 @@ class ClaudeBrain(private val prefs: Prefs) {
         val system = Brain.persona(prefs.robotName) + "\n" +
             "Adesso è ${Brain.now()}. ${body.statusLine()}\n" +
             "Hai dei tool per muoverti, cambiare faccia e guardare: usali con naturalezza, senza descriverli a parole. " +
-            "Alla fine scegli sempre una faccia adatta a quello che dici."
+            "Alla fine scegli sempre una faccia adatta a quello che dici. " +
+            "Se ti chiedono solo un movimento, esegui il tool e non scrivere nessun testo: il robot fa un bip di conferma."
 
         val messages = JSONArray()
         history.forEach { messages.put(it) }
