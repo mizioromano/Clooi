@@ -44,6 +44,16 @@ class GeminiCloudBrain(private val prefs: Prefs) {
         return parsed
     }
 
+    /** Elenca gli oggetti in una foto (per il giro di esplorazione). */
+    suspend fun listObjects(imgBase64: String): String {
+        val parts = JSONArray()
+            .put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", imgBase64)))
+            .put(JSONObject().put("text", ClaudeBrain.OBJECTS_PROMPT))
+        val req = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+            .put("generationConfig", JSONObject().put("temperature", 0.2).put("maxOutputTokens", 200))
+        return call(req).trim()
+    }
+
     private suspend fun call(req: JSONObject): String = withContext(Dispatchers.IO) {
         val model = prefs.geminiModel
         val conn = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent").openConnection() as HttpURLConnection

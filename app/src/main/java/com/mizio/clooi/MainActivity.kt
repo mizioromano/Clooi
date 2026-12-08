@@ -81,7 +81,7 @@ class MainActivity : ComponentActivity(), Body {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
         face.setOnClickListener { if (ears.listening) ears.cancel() else listen() }
-        face.setOnLongClickListener { robot.stop(); voice.stop(); ears.cancel(); face.expression = Expression.NEUTRAL; true }
+        face.setOnLongClickListener { scoutJob?.cancel(); robot.stop(); voice.stop(); ears.cancel(); face.expression = Expression.NEUTRAL; true }
 
         robot.onStatus = { robotStatus = it; refreshStatus() }
         robot.onEvent = { onRobotEvent(it) }
@@ -177,6 +177,7 @@ class MainActivity : ComponentActivity(), Body {
 
     private fun listen() {
         thinkingJob?.cancel()
+        scoutJob?.cancel()
         voice.stop()
         robot.stop()
         lastActivity = SystemClock.elapsedRealtime()
@@ -236,8 +237,47 @@ class MainActivity : ComponentActivity(), Body {
     // ================= Corpo (usato anche da Claude) =================
 
     override fun gesture(g: Gesture, seconds: Double?) {
+        if (g == Gesture.SCOUT) { startScout(seconds); return }
         if (g.movesBase && robot.exploring) robot.stop()
         robot.play(g, seconds)
+    }
+
+    private var scoutJob: Job? = null
+
+    /** Fa un giro: si muove a tratti, a ogni sosta scatta una foto e riconosce gli oggetti; alla fine li elenca. */
+    private fun startScout(seconds: Double?) {
+        scoutJob?.cancel()
+        if (!brain.canSee) { say("Per riconoscere le cose mi serve la chiave di Gemini o di Claude.", Expression.SAD); return }
+        val total = ((seconds ?: 60.0).coerceIn(20.0, 300.0) * 1000).toLong()
+        scoutJob = lifecycleScope.launch {
+            val seen = LinkedHashMap<String, Int>()
+            val end = SystemClock.elapsedRealtime() + total
+            kotlinx.coroutines.delay(3000)
+            var stops = 0
+            while (SystemClock.elapsedRealtime() < end) {
+                if (robot.isReady) {
+                    robot.explore(6)
+                    kotlinx.coroutines.delay(6000)
+                    robot.stop()
+                }
+                kotlinx.coroutines.delay(700)
+                face.expression = Expression.SURPRISED
+                val img = photo()
+                face.expression = Expression.THINKING
+                if (img != null) {
+                    val objs = try { brain.listObjects(img) } catch (_: Exception) { emptyList() }
+                    objs.forEach { seen[it] = (seen[it] ?: 0) + 1 }
+                    caption.text = if (objs.isEmpty()) "…" else "Vedo: " + objs.take(6).joinToString(", ")
+                }
+                stops++
+                if (!robot.isReady && stops >= 3) break
+                lastActivity = SystemClock.elapsedRealtime()
+            }
+            robot.stop()
+            val list = seen.keys.take(25)
+            if (list.isEmpty()) say("Ho fatto il giro ma non sono riuscito a riconoscere niente.", Expression.SAD)
+            else say("Ecco cosa ho visto: " + list.joinToString(", ") + ".", Expression.HAPPY)
+        }
     }
 
     override fun expression(e: Expression) { face.expression = e }

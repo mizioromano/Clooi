@@ -73,6 +73,19 @@ class Brain(
         )
     }
 
+    /** Riconosce gli oggetti in una foto: Gemini gratis se c'è, altrimenti Claude. */
+    suspend fun listObjects(img: String): List<String> {
+        val raw = when {
+            cloud.available -> cloud.listObjects(img)
+            prefs.claudeKey.isNotBlank() -> claude.listObjects(img)
+            else -> return emptyList()
+        }
+        return raw.split(',', '\n').map { it.trim().trim('.', '-', '*').lowercase(Locale.ITALIAN) }
+            .filter { it.isNotBlank() && it != "niente" && it.length < 40 }
+    }
+
+    val canSee get() = cloud.available || prefs.claudeKey.isNotBlank()
+
     fun forget() { nano.forget(); cloud.forget(); claude.forget() }
 
     companion object {

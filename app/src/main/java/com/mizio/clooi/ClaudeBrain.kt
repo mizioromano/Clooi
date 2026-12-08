@@ -21,7 +21,7 @@ class ClaudeBrain(private val prefs: Prefs) {
     private fun tools(): JSONArray = JSONArray()
         .put(JSONObject()
             .put("name", "fai_gesto")
-            .put("description", "Muove il corpo del robot: ruote e testa. Usalo quando ti chiedono di muoverti o per esprimerti col corpo.")
+            .put("description", "Muove il corpo del robot: ruote e testa. Usalo quando ti chiedono di muoverti o per esprimerti col corpo. giro_e_guarda = gira per la stanza fotografando e alla fine elenca le cose riconosciute (dillo brevemente e lascia fare).")
             .put("input_schema", JSONObject().put("type", "object")
                 .put("properties", JSONObject().put("gesto", JSONObject().put("type", "string")
                     .put("enum", JSONArray(Gesture.keys)))
@@ -105,13 +105,23 @@ class ClaudeBrain(private val prefs: Prefs) {
         while (history.size > 16) history.removeAt(0)
     }
 
-    private suspend fun call(system: String, messages: JSONArray): JSONObject = withContext(Dispatchers.IO) {
+    /** Elenca gli oggetti in una foto (per il giro di esplorazione). */
+    suspend fun listObjects(imgBase64: String): String {
+        val msg = JSONArray().put(JSONObject().put("role", "user").put("content", JSONArray()
+            .put(JSONObject().put("type", "image").put("source", JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", imgBase64)))
+            .put(JSONObject().put("type", "text").put("text", OBJECTS_PROMPT))))
+        val res = call("Riconosci oggetti nelle foto.", msg, withTools = false)
+        val c = res.getJSONArray("content")
+        return buildString { for (i in 0 until c.length()) append(c.getJSONObject(i).optString("text")) }.trim()
+    }
+
+    private suspend fun call(system: String, messages: JSONArray, withTools: Boolean = true): JSONObject = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("model", prefs.claudeModel)
             .put("max_tokens", 600)
             .put("system", system)
-            .put("tools", tools())
             .put("messages", messages)
+        if (withTools) body.put("tools", tools())
         val conn = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
         conn.connectTimeout = 10000
@@ -133,5 +143,9 @@ class ClaudeBrain(private val prefs: Prefs) {
             })
         }
         JSONObject(text)
+    }
+
+    companion object {
+        const val OBJECTS_PROMPT = "Elenca gli oggetti e le cose riconoscibili in questa foto (mobili, oggetti, animali, persone), in italiano, nomi brevi separati da virgole, senza altre parole. Se non si capisce niente scrivi: niente"
     }
 }

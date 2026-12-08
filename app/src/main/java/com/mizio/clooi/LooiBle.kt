@@ -53,7 +53,8 @@ enum class Gesture(val key: String, val label: String, val movesBase: Boolean) {
     EXCITED("saltella", "Saltellare contento", true),
     REST("riposa", "Riposare", false),
     CENTER("testa_dritta", "Testa dritta", false),
-    EXPLORE("esplora", "Esplorare", true);
+    EXPLORE("esplora", "Esplorare", true),
+    SCOUT("giro_e_guarda", "Fare un giro e riconoscere le cose", true);
 
     companion object {
         fun from(s: String?): Gesture? {
@@ -481,6 +482,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
             Gesture.REST -> head(min(255, c + 90), 0)
             Gesture.CENTER -> head(c, 0)
             Gesture.EXPLORE -> { explore((seconds ?: 120.0).toInt()); return }
+            Gesture.SCOUT -> return // gestito dall'app (serve la fotocamera)
         }
         for ((at, action) in steps) main.postDelayed({ if (gestureToken == token && isReady) action() }, at)
     }
