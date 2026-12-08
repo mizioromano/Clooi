@@ -126,6 +126,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
     private val queue = ArrayDeque<Op>()
     private var busy = false
     private var busySince = 0L
+    private var busyTimeout = 1500L
 
     private fun status(s: String) = main.post { onStatus?.invoke(s) }
 
@@ -350,7 +351,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
     }
 
     private fun pump() {
-        if (busy && SystemClock.elapsedRealtime() - busySince > 1500) busy = false // sblocco di sicurezza
+        unstick()
         if (busy) return
         val g = gatt ?: return
         while (queue.isNotEmpty()) {
@@ -363,7 +364,21 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
                         type = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
                     if (type == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE && c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE == 0)
                         type = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                    g.writeCharacteristic(c, op.bytes, type) == BluetoothGatt.GATT_SUCCESS
+                    val st = g.writeCharacteristic(c, op.bytes, type)
+                    if (st == android.bluetooth.BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY) {
+                        // Il Bluetooth è ancora occupato: riprova tra poco invece di perdere il comando.
+                        queue.addFirst(op)
+                        main.postDelayed({ pump() }, 15)
+                        return
+                    }
+                    if (st == android.bluetooth.BluetoothStatusCodes.SUCCESS) {
+                        busy = true
+                        busySince = SystemClock.elapsedRealtime()
+                        // Le scritture "senza risposta" non sempre avvisano quando finiscono: sblocco rapido.
+                        busyTimeout = if (type == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) 60L else 1500L
+                        return
+                    }
+                    false
                 }
                 is Op.Notify -> {
                     val c = chars[op.key] ?: continue
@@ -382,9 +397,14 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
             if (started) {
                 busy = true
                 busySince = SystemClock.elapsedRealtime()
+                busyTimeout = 1500L
                 return
             }
         }
+    }
+
+    private fun unstick() {
+        if (busy && SystemClock.elapsedRealtime() - busySince > busyTimeout) busy = false
     }
 
     // ================= Battito: ripete il comando ruote ogni 50 ms =================
@@ -424,8 +444,10 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         val zero = s == 0 && t == 0
         // Fermo: manda "00 00" ogni 250 ms per tenere viva la connessione.
         if (zero && lastSentZero && tickCount % 5 != 0) return
-        // Se la coda è piena non accumula comandi vecchi.
-        if (busy || queue.isNotEmpty()) return
+        // Se il Bluetooth è occupato non accumula comandi vecchi (il prossimo battito tra 50 ms riprova).
+        unstick()
+        if (queue.isNotEmpty()) { pump(); return }
+        if (busy) return
         write("fed0", byteArrayOf(clamp(s).toByte(), clamp(t).toByte()), withResponse = false)
         lastSentZero = zero
     }
