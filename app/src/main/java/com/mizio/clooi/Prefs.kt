@@ -62,6 +62,11 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("idleMoves", true)
         set(v) = sp.edit().putBoolean("idleMoves", v).apply()
 
+    /** Si ferma se il sensore frontale vede un ostacolo vicino (disattivalo se si blocca senza motivo). */
+    var frontBrake: Boolean
+        get() = sp.getBoolean("frontBrake", true)
+        set(v) = sp.edit().putBoolean("frontBrake", v).apply()
+
     /** Velocità massima delle ruote (10–127). */
     var maxSpeed: Int
         get() = sp.getInt("maxSpeed", 50)

@@ -24,7 +24,9 @@ class ClaudeBrain(private val prefs: Prefs) {
             .put("description", "Muove il corpo del robot: ruote e testa. Usalo quando ti chiedono di muoverti o per esprimerti col corpo.")
             .put("input_schema", JSONObject().put("type", "object")
                 .put("properties", JSONObject().put("gesto", JSONObject().put("type", "string")
-                    .put("enum", JSONArray(Gesture.keys))))
+                    .put("enum", JSONArray(Gesture.keys)))
+                    .put("secondi", JSONObject().put("type", "number")
+                        .put("description", "Durata per avanti, indietro, sinistra, destra, gira (max 60) ed esplora (max 600). Ometti per la durata normale.")))
                 .put("required", JSONArray().put("gesto"))))
         .put(JSONObject()
             .put("name", "fai_faccia")
@@ -67,7 +69,7 @@ class ClaudeBrain(private val prefs: Prefs) {
                         val result: Any = when (block.getString("name")) {
                             "fai_gesto" -> {
                                 val g = Gesture.from(input.optString("gesto"))
-                                if (g != null) { withContext(Dispatchers.Main) { body.gesture(g) }; "fatto" } else "gesto sconosciuto"
+                                if (g != null) { val sec = input.optDouble("secondi", 0.0).takeIf { it > 0 }; withContext(Dispatchers.Main) { body.gesture(g, sec) }; "fatto" } else "gesto sconosciuto"
                             }
                             "fai_faccia" -> {
                                 val e = Expression.from(input.optString("espressione"))
@@ -88,12 +90,12 @@ class ClaudeBrain(private val prefs: Prefs) {
             if (texts.isNotBlank()) finalText = texts.toString().trim()
             if (res.optString("stop_reason") != "tool_use" || results.length() == 0) {
                 remember(userText, finalText)
-                return Reply(finalText, lastExpression, null, "Claude")
+                return Reply(finalText, lastExpression, null, null, "Claude")
             }
             messages.put(JSONObject().put("role", "user").put("content", results))
         }
         remember(userText, finalText)
-        return Reply(finalText.ifBlank { "Mi sono un po' perso, riproviamo?" }, lastExpression, null, "Claude")
+        return Reply(finalText.ifBlank { "Mi sono un po' perso, riproviamo?" }, lastExpression, null, null, "Claude")
     }
 
     private fun remember(user: String, bot: String) {

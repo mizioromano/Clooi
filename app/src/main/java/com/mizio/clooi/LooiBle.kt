@@ -407,7 +407,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
     private val cliffOk get() = cliff.all { it != 0 }
     private val frontBlocked: Boolean
         get() {
-            val near = SystemClock.elapsedRealtime() - frontDistanceAt < 600 && (frontDistance?.let { it in 1..44 } ?: false)
+            val near = SystemClock.elapsedRealtime() - frontDistanceAt < 600 && (prefs.frontBrake && (frontDistance?.let { it in 1..44 } ?: false))
             return !cliffOk || near
         }
 
@@ -438,7 +438,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         val cap = max(10, min(127, prefs.maxSpeed))
         this.speed = max(-cap, min(cap, speed))
         this.turn = max(-cap, min(cap, turn))
-        motionDeadline = SystemClock.elapsedRealtime() + (max(0.05, min(seconds, 10.0)) * 1000).toLong()
+        motionDeadline = SystemClock.elapsedRealtime() + (max(0.05, min(seconds, 60.0)) * 1000).toLong()
     }
 
     fun stop() {
@@ -453,7 +453,8 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
 
     fun setLight(level: Int) = write("fed2", byteArrayOf(max(0, min(255, level)).toByte()))
 
-    fun play(g: Gesture) {
+    /** seconds: durata per i movimenti (avanti, indietro, giri, esplora); null = durata predefinita. */
+    fun play(g: Gesture, seconds: Double? = null) {
         if (!isReady) return
         stop()
         val token = gestureToken
@@ -469,17 +470,17 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
             Gesture.LOOK_AROUND -> { head(c - 80, 0); drive(0, 32, .35, 300); drive(0, -32, .7, 600); drive(0, 32, .35, 900); head(c + 60, 500); head(c, 500) }
             Gesture.DANCE -> { for (i in 0 until 6) { drive(0, if (i % 2 == 0) 50 else -50, .22, if (i == 0) 0 else 260); head(if (i % 2 == 0) c - 50 else c + 40, 20) }; head(c, 300) }
             Gesture.WIGGLE -> for (i in 0 until 4) drive(0, if (i % 2 == 0) 35 else -35, .14, if (i == 0) 0 else 170)
-            Gesture.SPIN -> drive(0, 55, 1.8, 0)
-            Gesture.FORWARD -> drive(35, 0, .8, 0)
-            Gesture.BACK -> drive(-30, 0, .6, 0)
-            Gesture.TURN_LEFT -> drive(0, 42, .5, 0)
-            Gesture.TURN_RIGHT -> drive(0, -42, .5, 0)
+            Gesture.SPIN -> drive(0, 55, seconds ?: 3.0, 0)
+            Gesture.FORWARD -> drive(35, 0, seconds ?: 3.0, 0)
+            Gesture.BACK -> drive(-30, 0, seconds ?: 2.0, 0)
+            Gesture.TURN_LEFT -> drive(0, 42, seconds ?: 0.9, 0)
+            Gesture.TURN_RIGHT -> drive(0, -42, seconds ?: 0.9, 0)
             Gesture.LOOK_UP -> { head(max(0, c - 100), 0); head(c, 2500) }
             Gesture.LOOK_DOWN -> { head(min(255, c + 90), 0); head(c, 2500) }
             Gesture.EXCITED -> { drive(40, 0, .14, 0); drive(-40, 0, .14, 180); drive(40, 0, .14, 180); drive(-40, 0, .14, 180); head(c - 60, 100); head(c, 300) }
             Gesture.REST -> head(min(255, c + 90), 0)
             Gesture.CENTER -> head(c, 0)
-            Gesture.EXPLORE -> { explore(30); return }
+            Gesture.EXPLORE -> { explore((seconds ?: 120.0).toInt()); return }
         }
         for ((at, action) in steps) main.postDelayed({ if (gestureToken == token && isReady) action() }, at)
     }

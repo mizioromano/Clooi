@@ -97,6 +97,7 @@ class SettingsActivity : ComponentActivity() {
         switch("Sempre in ascolto della parola «${prefs.robotName}» (funziona senza internet)", prefs.wakeWordOn) { prefs.wakeWordOn = it }
         switch("Ascolto continuo (dopo aver risposto riascolta da solo)", prefs.continuousListening) { prefs.continuousListening = it }
         switch("Movimenti spontanei quando nessuno gli parla", prefs.idleMoves) { prefs.idleMoves = it }
+        switch("Freno ostacoli davanti (spegnilo se si ferma senza motivo; i sensori anti-caduta restano attivi)", prefs.frontBrake) { prefs.frontBrake = it }
         slider("Velocità massima ruote", 10, 127, prefs.maxSpeed, { "$it" }) { prefs.maxSpeed = it }
         slider("Testa dritta (calibrazione)", 0, 255, prefs.headCenter, { "$it" }) { prefs.headCenter = it }
         button("Rifai il collegamento Bluetooth da zero") {

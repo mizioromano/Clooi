@@ -214,7 +214,7 @@ class MainActivity : ComponentActivity(), Body {
             } catch (e: Exception) {
                 Reply("Ops, il mio cervello ha fatto cilecca. ${e.message ?: ""}", Expression.SAD)
             }
-            reply.gesture?.let { gesture(it) }
+            reply.gesture?.let { gesture(it, reply.seconds) }
             say(reply.text, reply.expression ?: Expression.NEUTRAL, reply.source, continueAfter = true)
         }
     }
@@ -235,9 +235,9 @@ class MainActivity : ComponentActivity(), Body {
 
     // ================= Corpo (usato anche da Claude) =================
 
-    override fun gesture(g: Gesture) {
+    override fun gesture(g: Gesture, seconds: Double?) {
         if (g.movesBase && robot.exploring) robot.stop()
-        robot.play(g)
+        robot.play(g, seconds)
     }
 
     override fun expression(e: Expression) { face.expression = e }
