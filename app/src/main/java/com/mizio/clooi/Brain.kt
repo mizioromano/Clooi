@@ -46,7 +46,7 @@ class Brain(private val prefs: Prefs, private val nano: NanoBrain, private val c
         if (!nano.available) {
             return Reply(
                 if (hasClaude) "Il mio cervello gratuito non è disponibile, attiva la modalità ibrida."
-                else "Non ho ancora un cervello! Inserisci la chiave di Claude nelle impostazioni, oppure aspetta che Gemini Nano sia pronto.",
+                else "Non ho ancora un cervello! Il telefono non mi dà Gemini Nano, quindi per ora mi serve la chiave di Claude nelle impostazioni.",
                 Expression.CONFUSED
             )
         }

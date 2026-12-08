@@ -25,18 +25,18 @@ class NanoBrain(private val prefs: Prefs) {
             when (model.checkStatus()) {
                 FeatureStatus.AVAILABLE -> { available = true; state = "pronto" }
                 FeatureStatus.DOWNLOADABLE, FeatureStatus.DOWNLOADING -> {
-                    state = "download in corso"; onState(state)
+                    state = "lo sto scaricando…"; onState(state)
                     model.download().collect { s ->
                         when (s) {
                             is DownloadStatus.DownloadCompleted -> { available = true; state = "pronto" }
-                            is DownloadStatus.DownloadFailed -> { available = false; state = "download fallito" }
+                            is DownloadStatus.DownloadFailed -> { available = false; state = "download fallito: ${s.e.message}" }
                             else -> {}
                         }
                     }
                 }
                 FeatureStatus.UNAVAILABLE -> {
                     available = false
-                    state = "non disponibile (aggiorna AICore dal Play Store, riprovo da solo)"
+                    state = "il telefono dice che non c'è"
                 }
                 else -> { available = false; state = "stato sconosciuto" }
             }
