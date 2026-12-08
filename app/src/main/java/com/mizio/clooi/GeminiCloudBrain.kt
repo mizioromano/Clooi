@@ -54,8 +54,28 @@ class GeminiCloudBrain(private val prefs: Prefs) {
         return call(req).trim()
     }
 
-    private suspend fun call(req: JSONObject): String = withContext(Dispatchers.IO) {
-        val model = prefs.geminiModel
+    /** Prova il modello scelto; se i server sono intasati riprova e poi passa a modelli di riserva. */
+    private suspend fun call(req: JSONObject): String {
+        val models = (listOf(prefs.geminiModel) + FALLBACK_MODELS).distinct()
+        var last: Exception? = null
+        for (m in models) {
+            for (attempt in 0 until 2) {
+                try { return callModel(req, m) } catch (e: Busy) {
+                    last = e; kotlinx.coroutines.delay(800L * (attempt + 1))
+                } catch (e: NotFound) { last = e; break }
+            }
+        }
+        throw last ?: IllegalStateException("Gemini non risponde")
+    }
+
+    class Busy(msg: String) : Exception(msg)
+    class NotFound(msg: String) : Exception(msg)
+
+    companion object {
+        private val FALLBACK_MODELS = listOf("gemini-flash-lite-latest", "gemini-flash-latest", "gemini-2.5-flash-lite")
+    }
+
+    private suspend fun callModel(req: JSONObject, model: String): String = withContext(Dispatchers.IO) {
         val conn = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent").openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
         conn.connectTimeout = 10000
@@ -70,8 +90,9 @@ class GeminiCloudBrain(private val prefs: Prefs) {
             val msg = try { JSONObject(text).getJSONObject("error").optString("message") } catch (_: Exception) { text.take(200) }
             throw IllegalStateException(when (code) {
                 400, 403 -> "La chiave di Gemini non va bene. $msg"
-                404 -> "Il modello Gemini \"$model\" non esiste più: cambialo nelle impostazioni."
+                404 -> throw NotFound("modello $model inesistente")
                 429 -> "Ho finito le domande gratis per adesso, riprova più tardi."
+                500, 502, 503, 504 -> throw Busy("Gemini intasato")
                 else -> "Errore Gemini $code: $msg"
             })
         }

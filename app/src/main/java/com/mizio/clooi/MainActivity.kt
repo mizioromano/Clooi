@@ -214,7 +214,7 @@ class MainActivity : ComponentActivity(), Body {
             val reply = try {
                 brain.think(text, this@MainActivity)
             } catch (e: Exception) {
-                Reply("Ops, il mio cervello ha fatto cilecca. ${e.message ?: ""}", Expression.SAD)
+                Reply("Ops, il mio cervello ha fatto cilecca. Riprova tra un attimo!", Expression.SAD)
             }
             reply.gesture?.let { gesture(it, reply.seconds) }
             // Comando eseguito senza niente da dire: solo il bip di conferma.

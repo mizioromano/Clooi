@@ -53,19 +53,34 @@ class Brain(
         if (canEscalate && wantsVision) return claude.think(userText, body)
 
         // 1) Gemini Nano sul telefono (non sa guardare le foto)
+        var nanoReply: NanoBrain.Result? = null
         if (nano.available && !(wantsVision && cloud.available)) {
-            val r = try { nano.think(userText, body, canEscalate) } catch (_: Exception) { null }
-            if (r != null && !r.needsClaude && r.reply.text.isNotBlank()) return r.reply
-            if (r != null && r.needsClaude && canEscalate) return claude.think(userText, body)
+            nanoReply = try { nano.think(userText, body, canEscalate) } catch (_: Exception) { null }
+            val r = nanoReply
+            if (r != null && !r.needsClaude && (r.reply.text.isNotBlank() || r.reply.gesture != null)) return r.reply
+            if (r != null && r.needsClaude && canEscalate) {
+                try { return claude.think(userText, body) } catch (_: Exception) {}
+            }
         }
         // 2) Gemini via internet, gratis
         if (cloud.available) {
-            val r = cloud.think(userText, body, canEscalate, wantsVision)
-            if (r.needsClaude && canEscalate) return claude.think(userText, body)
-            if (r.reply.text.isNotBlank()) return r.reply
+            try {
+                val r = cloud.think(userText, body, canEscalate, wantsVision)
+                if (r.needsClaude && canEscalate) return claude.think(userText, body)
+                if (r.reply.text.isNotBlank() || r.reply.gesture != null) return r.reply
+            } catch (_: Exception) {
+                // intasato o senza internet: si va avanti con le riserve
+            }
         }
-        // 3) Claude come ultima spiaggia
-        if (hasClaude && mode != "gratis") return claude.think(userText, body)
+        // 3) Claude come riserva
+        if (hasClaude && mode != "gratis") {
+            try { return claude.think(userText, body) } catch (_: Exception) {}
+        }
+        // 4) Meglio una risposta di Nano che niente
+        nanoReply?.reply?.takeIf { it.text.isNotBlank() }?.let { return it }
+        if (nano.available || cloud.available || hasClaude) {
+            return Reply("Uff, il mio cervello online è intasato in questo momento. Riprova tra un attimo!", Expression.SLEEPY)
+        }
 
         return Reply(
             "Non ho ancora un cervello! Il telefono non mi dà Gemini Nano: metti la chiave gratuita di Gemini o quella di Claude nelle impostazioni.",
