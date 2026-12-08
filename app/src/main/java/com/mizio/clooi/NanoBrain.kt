@@ -34,7 +34,11 @@ class NanoBrain(private val prefs: Prefs) {
                         }
                     }
                 }
-                else -> { available = false; state = "non disponibile su questo telefono" }
+                FeatureStatus.UNAVAILABLE -> {
+                    available = false
+                    state = "non disponibile (aggiorna AICore dal Play Store, riprovo da solo)"
+                }
+                else -> { available = false; state = "stato sconosciuto" }
             }
         } catch (e: Exception) {
             available = false

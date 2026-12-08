@@ -97,9 +97,7 @@ class MainActivity : ComponentActivity(), Body {
         } else {
             robotStatus = "Manca il permesso Bluetooth"
         }
-        lifecycleScope.launch {
-            nano.prepare { nanoStatus = "Nano: $it"; main.post { refreshStatus() } }
-        }
+        checkNano()
         main.postDelayed(idleLoop, 30_000)
         refreshStatus()
         say("Ciao! Toccami la faccia per parlare con me.", Expression.HAPPY)
@@ -109,6 +107,20 @@ class MainActivity : ComponentActivity(), Body {
         super.onResume()
         hideBars()
         refreshStatus()
+        if (started && !nano.available && !nanoChecking) checkNano()
+    }
+
+    private var nanoChecking = false
+
+    /** Controlla Gemini Nano; se non c'è ancora, riprova ogni 5 minuti (AICore a volte si aggiorna dopo). */
+    private fun checkNano() {
+        if (nanoChecking) return
+        nanoChecking = true
+        lifecycleScope.launch {
+            nano.prepare { nanoStatus = "Nano: $it"; main.post { refreshStatus() } }
+            nanoChecking = false
+            if (!nano.available) main.postDelayed({ checkNano() }, 5 * 60_000L)
+        }
     }
 
     override fun onDestroy() {

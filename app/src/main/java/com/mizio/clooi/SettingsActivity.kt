@@ -59,6 +59,10 @@ class SettingsActivity : ComponentActivity() {
         rg.setOnCheckedChangeListener { _, id -> prefs.mode = modes[id - 100].first }
         col.addView(rg)
 
+        note("Se Gemini Nano risulta non disponibile: aggiorna AICore e Private Compute Services dal Play Store, poi riapri l'app.")
+        button("Apri AICore nel Play Store") { openStore("com.google.android.aicore") }
+        button("Apri Private Compute Services nel Play Store") { openStore("com.google.android.as.oss") }
+
         section("Chiave API di Claude")
         note("Si crea su console.anthropic.com (a consumo, pochi centesimi al mese con l'uso ibrido).")
         edit(prefs.claudeKey, "sk-ant-…", password = true) { prefs.claudeKey = it }
@@ -97,6 +101,14 @@ class SettingsActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         voice?.shutdown()
+    }
+
+    private fun openStore(pkg: String) {
+        try {
+            startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=$pkg")))
+        } catch (_: Exception) {
+            startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://play.google.com/store/apps/details?id=$pkg")))
+        }
     }
 
     private fun testServer(v: View) {

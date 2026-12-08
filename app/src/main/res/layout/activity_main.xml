@@ -20,7 +20,7 @@
         android:gravity="center"
         android:textColor="#B05FF5E0"
         android:textSize="18sp"
-        android:maxLines="4"
+        android:maxLines="2"
         android:ellipsize="end" />
 
     <TextView
