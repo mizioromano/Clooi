@@ -64,7 +64,7 @@ class MainActivity : ComponentActivity(), Body {
         face = findViewById(R.id.face)
         caption = findViewById(R.id.caption)
         statusView = findViewById(R.id.status)
-        robot = LooiBle(this, prefs)
+        robot = LooiBle.get(this)
         voice = Voice(this, prefs)
         ears = Ears(this)
         eyes = Eyes(this)
@@ -355,7 +355,8 @@ class MainActivity : ComponentActivity(), Body {
     private val idleLoop = object : Runnable {
         override fun run() {
             val idleFor = SystemClock.elapsedRealtime() - lastActivity
-            if (prefs.idleMoves && robot.isReady && !voice.speaking && !ears.listening && !robot.exploring && idleFor > 60_000) {
+            val resumed = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+            if (resumed && prefs.idleMoves && robot.isReady && !voice.speaking && !ears.listening && !robot.exploring && idleFor > 60_000) {
                 when (Random.nextInt(6)) {
                     0, 1 -> robot.play(Gesture.LOOK_AROUND)
                     2 -> robot.play(Gesture.LOOK_UP)

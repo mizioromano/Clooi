@@ -115,6 +115,19 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
     private var lifted = false
     private var frontDistance: Int? = null
     private var frontDistanceAt = 0L
+
+    // ---- Diagnostica per il telecomando ----
+    var wheelWrites = 0; private set
+    var wheelBusy = 0; private set
+    var wheelErrors = 0; private set
+    var lastWheel = "00 00"; private set
+    var lastSensor = ""; private set
+    val cliffValues: IntArray get() = cliff.copyOf()
+    val isLifted get() = lifted
+    val frontMm: Int? get() = if (SystemClock.elapsedRealtime() - frontDistanceAt < 1500) frontDistance else null
+    val frontBlockedNow get() = frontBlocked
+    val currentSpeed get() = speed
+    val currentTurn get() = turn
     private var lastFrontTouch = 0L
 
     // ---- Coda GATT: Android accetta una sola operazione alla volta ----
@@ -365,6 +378,13 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
                     if (type == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE && c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE == 0)
                         type = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
                     val st = g.writeCharacteristic(c, op.bytes, type)
+                    if (op.key == "fed0") {
+                        when (st) {
+                            android.bluetooth.BluetoothStatusCodes.SUCCESS -> { wheelWrites++; lastWheel = op.bytes.joinToString(" ") { "%02X".format(it) } }
+                            android.bluetooth.BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY -> wheelBusy++
+                            else -> wheelErrors++
+                        }
+                    }
                     if (st == android.bluetooth.BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY) {
                         // Il Bluetooth è ancora occupato: riprova tra poco invece di perdere il comando.
                         queue.addFirst(op)
@@ -559,6 +579,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
 
     private fun handle(key: String, b: ByteArray) {
         if (b.isEmpty()) return
+        if (key == "fed9") lastSensor = b.joinToString(" ") { "%02X".format(it) }
         val u = b.map { it.toInt() and 0xFF }
         if (key == "fed8") {
             battery = u[0]
@@ -604,6 +625,13 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
     }
 
     companion object {
+        @Volatile private var instance: LooiBle? = null
+
+        /** Un solo collegamento per tutta l'app (faccia e telecomando usano lo stesso robot). */
+        fun get(ctx: Context): LooiBle = instance ?: synchronized(this) {
+            instance ?: LooiBle(ctx.applicationContext, Prefs(ctx.applicationContext)).also { instance = it }
+        }
+
         private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
         fun shortUuid(u: UUID): String {

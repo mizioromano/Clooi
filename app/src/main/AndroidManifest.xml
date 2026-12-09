@@ -42,6 +42,12 @@
         </activity>
 
         <activity
+            android:name=".RemoteActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/Theme.Looi.Face" />
+
+        <activity
             android:name=".SettingsActivity"
             android:exported="false"
             android:label="Impostazioni" />

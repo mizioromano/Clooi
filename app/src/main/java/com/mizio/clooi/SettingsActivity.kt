@@ -101,6 +101,9 @@ class SettingsActivity : ComponentActivity() {
         switch("Inverti destra e sinistra", prefs.invertTurn) { prefs.invertTurn = it }
         slider("Velocità massima ruote", 10, 127, prefs.maxSpeed, { "$it" }) { prefs.maxSpeed = it }
         slider("Testa dritta (calibrazione)", 0, 255, prefs.headCenter, { "$it" }) { prefs.headCenter = it }
+        button("🎮 Telecomando e prova sensori") {
+            startActivity(android.content.Intent(this, RemoteActivity::class.java))
+        }
         button("Rifai il collegamento Bluetooth da zero") {
             prefs.handshakeVariant = 0
             (it as Button).text = "Fatto: riavvia l'app"
