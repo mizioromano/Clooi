@@ -11,8 +11,8 @@ android {
         applicationId = "com.mizio.clooi"
         minSdk = 33          // Android 13+: Bluetooth moderno; Gemini Nano c'è solo su telefoni recenti
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.11"
+        versionCode = 12
+        versionName = "0.12"
     }
 
     signingConfigs {

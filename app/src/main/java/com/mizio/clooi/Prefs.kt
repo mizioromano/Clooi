@@ -67,6 +67,11 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("frontBrake", true)
         set(v) = sp.edit().putBoolean("frontBrake", v).apply()
 
+    /** Sperimentale: manda i comandi anche sul canale FF02 ("boost", non confermato). */
+    var turbo: Boolean
+        get() = sp.getBoolean("turbo", false)
+        set(v) = sp.edit().putBoolean("turbo", v).apply()
+
     /** Inverte destra e sinistra se il robot le confonde. */
     var invertTurn: Boolean
         get() = sp.getBoolean("invertTurn", false)
@@ -74,7 +79,7 @@ class Prefs(ctx: Context) {
 
     /** Velocità massima delle ruote (10–127). */
     var maxSpeed: Int
-        get() = sp.getInt("maxSpeed", 50)
+        get() = sp.getInt("maxSpeed", 100)
         set(v) = sp.edit().putInt("maxSpeed", v).apply()
 
     /** Posizione "dritta" della testa (0 = su, 255 = giù). */

@@ -71,6 +71,7 @@ class RemoteActivity : ComponentActivity() {
         row2.addView(btn("Dx 1 s") { robot.play(Gesture.TURN_RIGHT, 1.0) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row2.addView(btn("Balla") { robot.play(Gesture.DANCE) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         mid.addView(row2)
+        mid.addView(btn("Turbo sperimentale FF02: ${onOff(prefs.turbo)}") { prefs.turbo = !prefs.turbo; (it as Button).text = "Turbo sperimentale FF02: ${onOff(prefs.turbo)}" })
         root.addView(mid, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.6f))
 
         // --- destra: testa e velocità

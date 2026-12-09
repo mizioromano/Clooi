@@ -469,6 +469,8 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         if (queue.isNotEmpty()) { pump(); return }
         if (busy) return
         write("fed0", byteArrayOf(clamp(s).toByte(), clamp(t).toByte()), withResponse = false)
+        // Sperimentale: il canale FF02 ("boost") non è confermato dalla community.
+        if (prefs.turbo && !zero && chars.containsKey("ff02")) write("ff02", byteArrayOf(clamp(s).toByte(), clamp(t).toByte()), withResponse = false)
         lastSentZero = zero
     }
 
@@ -477,8 +479,9 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
     // ================= Comandi =================
 
     /** Muove per un po'. speed e turn da -127 a 127 (turn positivo = sinistra). */
-    fun move(speed: Int, turn: Int, seconds: Double) {
-        val cap = max(10, min(127, prefs.maxSpeed))
+    fun move(speed: Int, turn: Int, seconds: Double, raw: Boolean = false) {
+        // raw = gesti (balli ecc.) con potenza propria; altrimenti limitato dalla velocità massima scelta
+        val cap = if (raw) 127 else max(10, min(127, prefs.maxSpeed))
         this.speed = max(-cap, min(cap, speed))
         this.turn = max(-cap, min(cap, if (prefs.invertTurn) -turn else turn))
         motionDeadline = SystemClock.elapsedRealtime() + (max(0.05, min(seconds, 60.0)) * 1000).toLong()
@@ -505,22 +508,30 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         val steps = ArrayList<Pair<Long, () -> Unit>>()
         var t = 0L
         fun head(v: Int, after: Long) { t += after; steps += t to { setHead(v) } }
-        fun drive(s: Int, tr: Int, dur: Double, after: Long) { t += after; steps += t to { move(s, tr, dur) } }
+        fun drive(s: Int, tr: Int, dur: Double, after: Long) { t += after; steps += t to { move(s, tr, dur, raw = true) } }
+        val top = max(10, min(127, prefs.maxSpeed))
 
         when (g) {
             Gesture.YES -> { head(c - 60, 0); head(c + 60, 220); head(c - 60, 220); head(c + 60, 220); head(c, 220) }
-            Gesture.NO -> { drive(0, 40, .16, 0); drive(0, -40, .16, 200); drive(0, 40, .16, 200); drive(0, -40, .16, 200) }
-            Gesture.LOOK_AROUND -> { head(c - 80, 0); drive(0, 32, .35, 300); drive(0, -32, .7, 600); drive(0, 32, .35, 900); head(c + 60, 500); head(c, 500) }
-            Gesture.DANCE -> { for (i in 0 until 6) { drive(0, if (i % 2 == 0) 50 else -50, .22, if (i == 0) 0 else 260); head(if (i % 2 == 0) c - 50 else c + 40, 20) }; head(c, 300) }
-            Gesture.WIGGLE -> for (i in 0 until 4) drive(0, if (i % 2 == 0) 35 else -35, .14, if (i == 0) 0 else 170)
+            Gesture.NO -> { drive(0, 60, .2, 0); drive(0, -60, .2, 250); drive(0, 60, .2, 250); drive(0, -60, .2, 250) }
+            Gesture.LOOK_AROUND -> { head(c - 80, 0); drive(0, 45, .4, 300); drive(0, -45, .8, 650); drive(0, 45, .4, 1000); head(c + 60, 500); head(c, 500) }
+            Gesture.DANCE -> {
+                // dimenata a destra e sinistra con la testa che ondeggia
+                for (i in 0 until 4) { drive(0, if (i % 2 == 0) 90 else -90, .35, if (i == 0) 0 else 420); head(if (i % 2 == 0) c - 60 else c + 50, 30) }
+                // avanti-indietro a ritmo
+                for (i in 0 until 4) { drive(if (i % 2 == 0) 60 else -60, 0, .25, if (i == 0) 450 else 340); head(if (i % 2 == 0) c - 40 else c + 40, 30) }
+                // piroetta finale
+                drive(0, 100, 1.3, 450); head(c - 70, 200); head(c, 900)
+            }
+            Gesture.WIGGLE -> for (i in 0 until 4) drive(0, if (i % 2 == 0) 70 else -70, .2, if (i == 0) 0 else 250)
             Gesture.SPIN -> drive(0, 55, seconds ?: 3.0, 0)
-            Gesture.FORWARD -> drive(35, 0, seconds ?: 3.0, 0)
-            Gesture.BACK -> drive(-30, 0, seconds ?: 2.0, 0)
+            Gesture.FORWARD -> drive(top, 0, seconds ?: 3.0, 0)
+            Gesture.BACK -> drive(-(top * 0.8).toInt(), 0, seconds ?: 2.0, 0)
             Gesture.TURN_LEFT -> drive(0, 42, seconds ?: 0.9, 0)
             Gesture.TURN_RIGHT -> drive(0, -42, seconds ?: 0.9, 0)
             Gesture.LOOK_UP -> { head(max(0, c - 100), 0); head(c, 2500) }
             Gesture.LOOK_DOWN -> { head(min(255, c + 90), 0); head(c, 2500) }
-            Gesture.EXCITED -> { drive(40, 0, .14, 0); drive(-40, 0, .14, 180); drive(40, 0, .14, 180); drive(-40, 0, .14, 180); head(c - 60, 100); head(c, 300) }
+            Gesture.EXCITED -> { drive(70, 0, .18, 0); drive(-70, 0, .18, 230); drive(70, 0, .18, 230); drive(-70, 0, .18, 230); head(c - 60, 100); head(c, 300) }
             Gesture.REST -> head(min(255, c + 90), 0)
             Gesture.CENTER -> head(c, 0)
             Gesture.EXPLORE -> { explore((seconds ?: 120.0).toInt()); return }
@@ -555,7 +566,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
                     Ex.FORWARD -> when {
                         frontBlocked -> { exState = Ex.BACKING; exUntil = now + 450; move(-26, 0, .45) }
                         now > exUntil -> { exState = Ex.TURNING; exUntil = now + Random.nextLong(300, 900); turnDir = if (Random.nextBoolean()) 1 else -1 }
-                        else -> move(30, 0, .3)
+                        else -> move(max(25, (prefs.maxSpeed * 0.7).toInt()), 0, .3)
                     }
                     Ex.BACKING -> if (now > exUntil) { exState = Ex.TURNING; exUntil = now + Random.nextLong(500, 1200); turnDir = if (Random.nextBoolean()) 1 else -1 }
                     Ex.TURNING -> if (now > exUntil) { exState = Ex.FORWARD; exUntil = now + Random.nextLong(2000, 4000) } else move(0, 40 * turnDir, .25)
