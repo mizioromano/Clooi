@@ -930,6 +930,73 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
 
     private fun insideFirstRoom(room: Room, tx: Double, ty: Double) = wallMargin(room, tx, ty) < -0.3
 
+    /** Profilo fine di un giro (72 settori da 5°): distanza minima e punto più vicino per settore, centrato in (ox, oy). */
+    private fun fineProfile(pts: List<FloatArray>, ox: Double, oy: Double): Pair<DoubleArray, Array<FloatArray?>> {
+        val r = DoubleArray(72) { 9.0 }; val at = arrayOfNulls<FloatArray>(72)
+        for (p in pts) {
+            val d = hypot(p[0] - ox, p[1] - oy)
+            if (d < 0.1) continue
+            val a = Math.toDegrees(atan2(-(p[1] - oy), p[0] - ox))
+            val k = (((a % 360) + 360) % 360 / 5).toInt() % 72
+            if (d < r[k]) { r[k] = d; at[k] = p }
+        }
+        return r to at
+    }
+
+    /**
+     * Porte viste da una fermata: due "stipiti" vicini (settori con un punto) con in mezzo, per 5–50°, solo cose
+     * molto più lontane (o niente), e una larghezza tra gli stipiti di 60–130 cm. Restituisce il centro di ogni porta.
+     */
+    private fun findDoors(pts: List<FloatArray>, ox: Double, oy: Double): List<FloatArray> {
+        val (r, at) = fineProfile(pts, ox, oy)
+        val out = ArrayList<FloatArray>()
+        for (l in 0 until 72) {
+            val pl = at[l] ?: continue
+            if (r[l] > 3.5) continue
+            for (len in 1..10) {
+                val rk = (l + len + 1) % 72
+                val gap = (1..len).map { r[(l + it) % 72] }
+                if (gap.any { it < r[l] + 0.4 }) break                    // il varco si chiude: niente porta da qui
+                val pr = at[rk] ?: continue
+                if (r[rk] > 3.5 || gap.any { it < r[rk] + 0.4 }) continue
+                val w = hypot((pl[0] - pr[0]).toDouble(), (pl[1] - pr[1]).toDouble())
+                if (w in 0.6..1.3) { out += floatArrayOf((pl[0] + pr[0]) / 2, (pl[1] + pr[1]) / 2, w.toFloat()); break }
+            }
+        }
+        return out
+    }
+
+    /** Ostacoli in mezzo visti da una fermata: centro di ogni tratto vicino con salto netto su entrambi i lati. */
+    private fun findMiddleObstacles(pts: List<FloatArray>, ox: Double, oy: Double): List<FloatArray> {
+        val (r, at) = fineProfile(pts, ox, oy)
+        fun up(a: Double, b: Double) = b - a > 0.5 && b / a > 1.4
+        val out = ArrayList<FloatArray>()
+        for (k in 0 until 72) {
+            if (at[k] == null || !up(r[k], r[(k + 71) % 72])) continue
+            for (len in 2..24) {
+                val e = (k + len - 1) % 72
+                if (up(r[e], r[(e + 1) % 72])) {
+                    val run = (0 until len).mapNotNull { at[(k + it) % 72] }
+                    if (run.size >= 2) out += floatArrayOf(run.map { it[0] }.average().toFloat(), run.map { it[1] }.average().toFloat())
+                    break
+                }
+                if (at[e] == null || up(r[(e + 1) % 72], r[e])) break
+            }
+        }
+        return out
+    }
+
+    /** Unisce le cose viste da più fermate: entro [near] metri sono la stessa. Restituisce (x, y, volte vista). */
+    private fun merge(all: List<FloatArray>, near: Double): List<FloatArray> {
+        val m = ArrayList<FloatArray>()
+        for (p in all) {
+            val q = m.firstOrNull { hypot((it[0] - p[0]).toDouble(), (it[1] - p[1]).toDouble()) < near }
+            if (q == null) m += floatArrayOf(p[0], p[1], 1f)
+            else { q[0] = (q[0] * q[2] + p[0]) / (q[2] + 1); q[1] = (q[1] * q[2] + p[1]) / (q[2] + 1); q[2] += 1f }
+        }
+        return m
+    }
+
     private fun roomProfile(pts: List<FloatArray>, ox: Double, oy: Double): DoubleArray {
         val r = DoubleArray(36) { 4.0 }
         for (p in pts) {
@@ -948,6 +1015,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             val stations = ArrayList<DoubleArray>()        // x, y, correzione angolo (rad), errore ICP (cm)
             val rooms = ArrayList<Room>()                  // stanze riconosciute (centro = prima fermata lì)
             val failed = ArrayList<DoubleArray>()         // mete dove non è riuscito ad andare
+            val doorsSeen = ArrayList<FloatArray>(); val obstSeen = ArrayList<FloatArray>()
             val map = ArrayList<FloatArray>()
             val log = StringBuilder()
             try {
@@ -973,6 +1041,15 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     if (n == 1) rooms += Room(px, py, roomProfile(world, px, py))   // la stanza di partenza (per «solo questa stanza»)
                     log.appendLine("Fermata $n: x=${(px * 100).toInt()} y=${(py * 100).toInt()} cm, errore ${"%.1f".format(err)} cm, combaciamento ${"%.0f".format(mm * 100)}%")
                     mapView.showScan(map, emptyList(), stations.map { floatArrayOf(it[0].toFloat(), it[1].toFloat()) })
+                    val dn = findDoors(world, px, py); val on = findMiddleObstacles(world, px, py)
+                    doorsSeen += dn; obstSeen += on
+                    val doors = merge(doorsSeen, 0.5); val obst = merge(obstSeen, 0.5)
+                    val labels = ArrayList<TopView.Label>()
+                    stations.forEachIndexed { i, st -> labels += TopView.Label(st[0].toFloat(), st[1].toFloat(), "${i + 1}", Color.parseColor("#7CFC7C")) }
+                    doors.forEach { labels += TopView.Label(it[0], it[1], "porta" + if (it[2] > 1f) " ×${it[2].toInt()}" else "", Color.parseColor("#FFD54F")) }
+                    obst.forEach { labels += TopView.Label(it[0], it[1], "ostacolo", Color.parseColor("#4FA8FF")) }
+                    mapView.setLabels(labels)
+                    Trace.log("MAPPA fermata $n porte viste ${dn.joinToString(" ") { "(${(it[0] * 100).toInt()},${(it[1] * 100).toInt()} larga ${(it[2] * 100).toInt()})" }} ostacoli ${on.size}; in tutto porte ${doors.size}, ostacoli ${obst.size}")
                     Trace.log("MAPPA fermata $n x=${"%.2f".format(px)} y=${"%.2f".format(py)} th=${"%.1f".format(Math.toDegrees(pth))} err=${"%.1f".format(err)}")
                     if (n == MAX_STATIONS) { log.appendLine("Raggiunto il massimo di $MAX_STATIONS fermate."); break }
                     // dove andare: direzione con spazio libero, la meta più lontana dalle fermate già fatte
@@ -1010,7 +1087,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 }
                 saveLaserMap(stations, map)
                 speak("Ho finito la mappa: ${stations.size} fermate.")
-                say("Mappa finita: ${stations.size} fermate, ${map.size} punti.\n$log\nRosso = pareti e mobili, linea = percorso. Fai una foto dello schermo e premi «Copia i risultati».")
+                say("Mappa finita: ${stations.size} fermate, ${merge(doorsSeen, 0.5).size} porte viste, ${map.size} punti.\n$log\nRosso = pareti e mobili, linea = percorso. Fai una foto dello schermo e premi «Copia i risultati».")
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
                 robot.stop(); if (map.isNotEmpty()) saveLaserMap(stations, map)
                 say("Mappa interrotta: una fermata ci ha messo troppo (robot bloccato?). Mappa salvata fin qui.\n$log")
@@ -1114,13 +1191,19 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
 
         /** Mostra un giro panoramico: robot al centro, punti del laser intorno. */
         private val second = ArrayList<FloatArray>()
+        /** Scritte sulla mappa: posizione (x, y), testo, colore. */
+        class Label(val x: Float, val y: Float, val text: String, val color: Int)
+        private val labels = ArrayList<Label>()
+        fun setLabels(l: List<Label>) { labels.clear(); labels.addAll(l); invalidate() }
+        private val labelP = Paint().apply { textSize = 30f; isAntiAlias = true; isFakeBoldText = true }
+        private val labelBg = Paint().apply { color = Color.parseColor("#CC0B0F14") }
         private val dot2 = Paint().apply { color = Color.parseColor("#4FA8FF"); isAntiAlias = true }
 
         /** Mostra uno o due giri: punti rossi (fermata A), azzurri (fermata B), percorso tra le fermate. */
         fun showScan(pts: List<FloatArray>, pts2: List<FloatArray> = emptyList(), path: List<FloatArray> = listOf(floatArrayOf(0f, 0f))) {
             scanMode = true
             track.clear(); obstacles.clear(); second.clear()
-            track.addAll(path)
+            track.addAll(path); labels.clear()
             obstacles.addAll(pts)
             second.addAll(pts2)
             invalidate()
@@ -1166,6 +1249,14 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             for (i in 1 until track.size) c.drawLine(sx(track[i - 1][0]), sy(track[i - 1][1]), sx(track[i][0]), sy(track[i][1]), line)
             track.firstOrNull()?.let { c.drawCircle(sx(it[0]), sy(it[1]), 10f, startP) }
             track.lastOrNull()?.let { c.drawCircle(sx(it[0]), sy(it[1]), 8f, line) }
+            for (l in labels) {
+                val x = sx(l.x); val y = sy(l.y)
+                labelP.color = l.color
+                c.drawCircle(x, y, 7f, labelP)
+                val w = labelP.measureText(l.text)
+                c.drawRect(x + 10f, y - 26f, x + 14f + w, y + 6f, labelBg)
+                c.drawText(l.text, x + 12f, y, labelP)
+            }
             c.drawText("griglia: 50 cm", 16f, height - 16f, text)
         }
     }
