@@ -101,6 +101,7 @@ class HouseExplorer(
             if (close) return@repeat
             status("Cerco la porta…")
             val v = lookDoor()
+            Trace.log("PORTA vista=${v?.visible} aperta=${v?.open} x=${v?.x} dist=${v?.dist?.toInt()}")
             if (v == null || !v.visible) {
                 misses++
                 if (scan >= scanAngles.size) { doorProblems += "non ho più visto una porta"; return false }
@@ -118,7 +119,7 @@ class HouseExplorer(
             val step = minOf(v.dist - 50, 60.0, (free ?: 999.0) - 30)
             if (step < 10) { close = true; return@repeat }
             val moved = nav.advance(step)
-            if (moved < step * 0.4) { doorProblems += "qualcosa mi bloccava prima della porta"; return false }
+            if (moved < step * 0.4) { Trace.log("BLOCCATO prima della porta: chiesti=${step.toInt()} fatti=${moved.toInt()}"); doorProblems += "qualcosa mi bloccava prima della porta"; return false }
         }
         if (!close) { doorProblems += "non sono riuscito ad avvicinarmi alla porta"; return false }
         status("Passo la porta…")
@@ -130,6 +131,7 @@ class HouseExplorer(
             if (moved < 12) break // soglia o ostacolo
             done += moved
         }
+        Trace.log("ATTRAVERSAMENTO fatti=${done.toInt()} cm")
         if (done <= 70) doorProblems += "non sono riuscito a superare la soglia (forse troppo alta)"
         return done > 70
     }
@@ -183,6 +185,7 @@ class HouseExplorer(
         val shots = ArrayList<Shot>()
         for (k in 0 until 4) {
             status("$label: foto ${k + 1}/4")
+            Trace.log("SCANSIONE $label foto ${k + 1}/4 heading=${robot.heading.toInt()}")
             delay(400)
             val h = robot.heading + 180.0
             val img = rearFrame()

@@ -84,11 +84,13 @@ class MainActivity : ComponentActivity(), Body {
     private suspend fun askHelp(msg: String): Boolean {
         val d = kotlinx.coroutines.CompletableDeferred<Boolean>()
         helpWait = d
+        Trace.log("AIUTO chiesto: $msg")
         robot.stop()
         say("${ownerName()}, aiutami! $msg Quando mi rimetti giù riparto da solo.", Expression.SAD)
         caption.text = "Aspetto aiuto… spostami e rimettimi giù (o dì «fatto»)"
         val r = kotlinx.coroutines.withTimeoutOrNull(5 * 60_000L) { d.await() } ?: false
         helpWait = null
+        Trace.log("AIUTO risolto=$r")
         if (r) { face.expression = Expression.HAPPY; say("Grazie! Riprendo.", Expression.HAPPY); kotlinx.coroutines.delay(1500) }
         return r
     }

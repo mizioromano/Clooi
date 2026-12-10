@@ -134,6 +134,15 @@ class SettingsActivity : ComponentActivity() {
         section("Mappe")
         button("🗺️ Mappe delle stanze") { startActivity(android.content.Intent(this, MapActivity::class.java)) }
 
+        section("Registro per Claude")
+        note("Se qualcosa va storto (mappa, movimenti), premi qui e incolla il testo nella chat con Claude: dice esattamente cosa ha fatto il robot.")
+        button("📋 Copia il registro") {
+            val cb = getSystemService(android.content.ClipboardManager::class.java)
+            cb.setPrimaryClip(android.content.ClipData.newPlainText("Registro Clooi", Trace.dump().ifEmpty { "(vuoto)" }))
+            (it as Button).text = "Copiato! Incollalo nella chat"
+        }
+        button("Svuota il registro") { Trace.clear(); (it as Button).text = "Registro svuotato" }
+
         section("Telecomando")
         button("🎮 Telecomando e prova sensori") {
             startActivity(android.content.Intent(this, RemoteActivity::class.java))

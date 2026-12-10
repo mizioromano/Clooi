@@ -51,12 +51,14 @@ class Navigator(
         robot.play(if (rear) Gesture.BACK else Gesture.FORWARD, null, cm, null)
         waitStill()
         var moved = abs(robot.odometerCm - odo0)
+        Trace.log("AVANZA chiesti=${cm.toInt()} fatti=${moved.toInt()} ${robot.debugState}")
         if (moved < cm * 0.5) {
             // bordo del tappeto o soglia: una spinta più forte prima di dire che è bloccato
             val o1 = robot.odometerCm
             robot.move(if (rear) -95 else 95, 0, 0.6, raw = true)
             waitStill()
             moved += abs(robot.odometerCm - o1)
+            Trace.log("SPINTA forte: totale fatti=${moved.toInt()} ${robot.debugState}")
             if (moved < cm * 0.5) {
                 val rest = cm - moved
                 val o2 = robot.odometerCm
@@ -83,8 +85,11 @@ class Navigator(
             face(bearing)
             var seg = min(dist - stopAt, 40.0)
             val free = freeAhead()
-            if (free != null) seg = min(seg, free - 35)
-            var blocked = seg < 10
+            // il laser accorcia il tratto ma non blocca da solo (può misurare il pavimento o un riflesso):
+            // bloccato vuol dire solo che non si è mosso davvero
+            if (free != null) seg = maxOf(15.0, min(seg, free - 35))
+            Trace.log("NAV dist=${dist.toInt()} bearing=${bearing.toInt()} heading=${robot.heading.toInt()} laser=${free?.toInt()} tratto=${seg.toInt()}")
+            var blocked = false
             if (!blocked) {
                 val moved = advance(seg)
                 blocked = moved < seg * 0.5

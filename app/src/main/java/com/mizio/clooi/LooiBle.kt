@@ -460,6 +460,10 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
      * "vuoto" per un attimo. Qui un bordo vale solo se dura più di 0,4 s; sul tavolo invece vale subito.
      */
     @Volatile var floorMode = false
+        set(v) { if (field != v) Trace.log("MODO A TERRA = $v"); field = v }
+
+    /** Stato in breve per il registro. */
+    val debugState: String get() = "[cadute=${cliff.joinToString("")} sollevato=$lifted terra=$floorMode vel=$speed sterzo=$turn]"
     private var cliffBadSince = 0L
     private val cliffDanger: Boolean
         get() = !cliffOk && (!floorMode || SystemClock.elapsedRealtime() - cliffBadSince > 400)
@@ -714,6 +718,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
                         val err = target - progress   // >0 manca ancora, <0 è andato oltre
                         if (abs(err) <= 1.5 * prefs.gyroScale || corrections >= 5 || yawSign == 0) {
                             lastTurnMeasured = progress / prefs.gyroScale
+                            Trace.log("GIRO chiesto=${(target / prefs.gyroScale).toInt()} fatto=${"%.1f".format(progress / prefs.gyroScale)} correzioni=$corrections")
                             turning = false
                             gyroStop()
                             return
@@ -867,7 +872,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         val moving = SystemClock.elapsedRealtime() < motionDeadline
         cliff = c
         val now = SystemClock.elapsedRealtime()
-        if (!cliffOk) { if (cliffBadSince == 0L) cliffBadSince = now } else cliffBadSince = 0L
+        if (!cliffOk) { if (cliffBadSince == 0L) { cliffBadSince = now; Trace.log("SENSORI CADUTA ${c.joinToString("")} (in movimento=$moving)") } } else if (cliffBadSince != 0L) { Trace.log("SENSORI CADUTA ok dopo ${now - cliffBadSince} ms"); cliffBadSince = 0L }
         val allZero = c.all { it == 0 }
         if (allZero && !wasLifted) {
             if (floorMode) {
@@ -876,7 +881,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
                     allZeroSince = now
                     main.postDelayed({
                         if (allZeroSince != 0L && cliff.all { it == 0 } && !lifted) {
-                            lifted = true; stop(); localizedMapId = null; onEvent?.invoke(LooiEvent.Lifted)
+                            lifted = true; stop(); localizedMapId = null; Trace.log("SOLLEVATO"); onEvent?.invoke(LooiEvent.Lifted)
                         }
                     }, 550)
                 }
@@ -890,7 +895,9 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         }
         if (!allZero) allZeroSince = 0L
         if (wasLifted && !allZero) lifted = false
-        if (wasLifted && !allZero && cliffOk) {
+        // rimesso giù: basta che un sensore veda il pavimento (sul tappeto non sempre lo vedono tutti)
+        if (wasLifted && !allZero) {
+            Trace.log("RIMESSO GIÙ ${c.joinToString("")}")
             onEvent?.invoke(LooiEvent.PutDown)
         } else if (!allZero && !cliffOk && wasOk && moving && !floorMode) {
             if (speed > 0) speed = 0

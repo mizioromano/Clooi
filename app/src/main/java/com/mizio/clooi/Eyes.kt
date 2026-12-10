@@ -75,6 +75,7 @@ class Eyes(private val activity: ComponentActivity) {
                     camera = cam
                     capture = ic
                     boundBack = back
+                    Trace.log("CAMERA ${if (back) "POSTERIORE" else "FRONTALE"} (${if (selector == CameraSelector.DEFAULT_BACK_CAMERA) "retro" else "frontale"} collegata)")
                     focusDiopters = null
                     focusCalibrated = try {
                         Camera2CameraInfo.from(cam.cameraInfo)
@@ -110,9 +111,9 @@ class Eyes(private val activity: ComponentActivity) {
             if (kotlin.math.abs(d - last) < 0.05f) stable++ else stable = 0
             last = d
             if (stable >= 3 && (afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
-                    afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED)) return dioptersToCm(d)
+                    afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED)) return dioptersToCm(d).also { Trace.log("LASER = ${it.toInt()} cm") }
         }
-        return focusDiopters?.let { dioptersToCm(it) }
+        return focusDiopters?.let { dioptersToCm(it) }.also { Trace.log("LASER (fuoco) = ${it?.toInt()} cm") }
     }
 
     // ---- fotogrammi dal flusso video (per la mappa veloce: niente stop, niente scatto) ----

@@ -19,15 +19,21 @@ suspend fun levelRearCamera(robot: LooiBle) {
     robot.setHead(h2); delay(500)
     val z2 = robot.screenTilt
     val slope = (z2 - z1) / (h2 - h).coerceAtLeast(1)
-    if (abs(slope) < 1e-4) return
+    Trace.log("TESTA livello: testa ${robot.headCenter}→inclinazione ${"%.2f".format(z1)}, $h2→${"%.2f".format(z2)}")
+    if (abs(slope) < 1e-4) { Trace.log("TESTA: il sensore non vede differenze, uso $h2"); return }
     h = h2
     var z = z2
+    var bestH = if (abs(z1 - target) < abs(z2 - target)) robot.headCenter else h2
+    var bestZ = minOf(abs(z1 - target), abs(z2 - target))
     repeat(6) {
-        if (abs(z - target) < 0.03) return
+        if (abs(z - target) < 0.03) { Trace.log("TESTA ok: $h (inclinazione ${"%.2f".format(z)})"); return }
         h = (h - ((z - target) / slope)).toInt().coerceIn(0, 255)
         robot.setHead(h); delay(400)
         z = robot.screenTilt
+        if (abs(z - target) < bestZ) { bestZ = abs(z - target); bestH = h }
     }
+    robot.setHead(bestH)
+    Trace.log("TESTA migliore: $bestH (errore ${"%.2f".format(bestZ)})")
 }
 
 /**
