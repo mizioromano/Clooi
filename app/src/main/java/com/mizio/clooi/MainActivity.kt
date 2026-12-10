@@ -250,7 +250,7 @@ class MainActivity : ComponentActivity(), Body {
         watcher.stop()
         wake.destroy()
         main.removeCallbacksAndMessages(null)
-        ears.cancel()
+        ears.destroy()
         voice.shutdown()
         robot.disconnect()
     }
@@ -286,10 +286,13 @@ class MainActivity : ComponentActivity(), Body {
         lastActivity = SystemClock.elapsedRealtime()
         wake.pause()
         listenPending = true
-        main.postDelayed({ listenPending = false; startEars() }, 300)
+        // se arriva un secondo "Clooi" (o un tocco) mentre sta per partire, parte una volta sola
+        main.removeCallbacks(startEarsLater)
+        main.postDelayed(startEarsLater, 300)
     }
 
     private var listenPending = false
+    private val startEarsLater = Runnable { listenPending = false; startEars() }
 
     private fun startEars() {
         ears.listen(
