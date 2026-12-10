@@ -112,6 +112,17 @@ class Brain(
         throw IllegalStateException("nessun cervello che vede")
     }
 
+    /** Tante foto in una richiesta, risposta JSON (per la mappa veloce). */
+    suspend fun askImagesJson(imgs: List<Pair<String, String>>, prompt: String): String {
+        if (cloud.available) {
+            try { return cloud.askImages(imgs, prompt) } catch (e: Exception) {
+                if (prefs.claudeKey.isBlank()) throw e
+            }
+        }
+        if (prefs.claudeKey.isNotBlank()) return claude.askImages(imgs, prompt)
+        throw IllegalStateException("nessun cervello che vede")
+    }
+
     val canSee get() = cloud.available || prefs.claudeKey.isNotBlank()
 
     fun forget() { nano.forget(); cloud.forget(); claude.forget() }

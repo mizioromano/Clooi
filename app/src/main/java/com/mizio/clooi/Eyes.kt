@@ -66,7 +66,8 @@ class Eyes(private val activity: ComponentActivity) {
                     // flusso continuo (senza mostrarlo) così la messa a fuoco lavora sempre
                     val anB = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     Camera2Interop.Extender(anB).setSessionCaptureCallback(captureCallback)
-                    val an = anB.build().also { it.setAnalyzer(analysisExec) { img -> img.close() } }
+                    anB.setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                    val an = anB.build().also { it.setAnalyzer(analysisExec) { img -> onFrame(img) } }
                     val want = if (back) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
                     val selector = if (provider.hasCamera(want)) want else if (back) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
                     provider.unbindAll()
@@ -112,6 +113,37 @@ class Eyes(private val activity: ComponentActivity) {
                     afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED)) return dioptersToCm(d)
         }
         return focusDiopters?.let { dioptersToCm(it) }
+    }
+
+    // ---- fotogrammi dal flusso video (per la mappa veloce: niente stop, niente scatto) ----
+    @Volatile private var frameWaiter: kotlinx.coroutines.CompletableDeferred<String?>? = null
+    @Volatile private var frameMaxSide = 768
+
+    private fun onFrame(img: ImageProxy) {
+        val w = frameWaiter
+        if (w == null) { img.close(); return }
+        frameWaiter = null
+        val b64 = try {
+            val raw = img.toBitmap()
+            val m = Matrix().apply { postRotate(img.imageInfo.rotationDegrees.toFloat()) }
+            val rot = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+            val sc = frameMaxSide.toFloat() / max(rot.width, rot.height)
+            val small = if (sc < 1f) Bitmap.createScaledBitmap(rot, (rot.width * sc).toInt(), (rot.height * sc).toInt(), true) else rot
+            val out = ByteArrayOutputStream()
+            small.compress(Bitmap.CompressFormat.JPEG, 75, out)
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } catch (_: Exception) { null }
+        img.close()
+        w.complete(b64)
+    }
+
+    /** Prende il prossimo fotogramma del video (JPEG base64), senza fermare niente. */
+    suspend fun grabFrame(back: Boolean, maxSide: Int = 768): String? {
+        ensureBound(back) ?: return null
+        frameMaxSide = maxSide
+        val d = kotlinx.coroutines.CompletableDeferred<String?>()
+        frameWaiter = d
+        return kotlinx.coroutines.withTimeoutOrNull(1500) { d.await() }
     }
 
     private fun dioptersToCm(d: Float): Double = if (d <= 0.05f) 2000.0 else 100.0 / d

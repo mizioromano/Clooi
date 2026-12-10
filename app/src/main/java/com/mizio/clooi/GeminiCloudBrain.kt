@@ -56,6 +56,19 @@ class GeminiCloudBrain(private val prefs: Prefs) {
         return call(req).trim()
     }
 
+    /** Più foto in una sola richiesta (ogni foto preceduta dalla sua etichetta). Risposta JSON. */
+    suspend fun askImages(imgs: List<Pair<String, String>>, prompt: String): String {
+        val parts = JSONArray()
+        for ((label, img) in imgs) {
+            parts.put(JSONObject().put("text", label))
+            parts.put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", img)))
+        }
+        parts.put(JSONObject().put("text", prompt))
+        val req = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+            .put("generationConfig", JSONObject().put("temperature", 0.2).put("maxOutputTokens", 4000).put("responseMimeType", "application/json"))
+        return call(req).trim()
+    }
+
     /** Elenca gli oggetti in una foto (per il giro di esplorazione). */
     suspend fun listObjects(imgBase64: String): String {
         val parts = JSONArray()

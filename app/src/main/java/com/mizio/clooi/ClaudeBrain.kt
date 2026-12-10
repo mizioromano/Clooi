@@ -118,6 +118,20 @@ class ClaudeBrain(private val prefs: Prefs) {
         return buildString { for (i in 0 until c.length()) append(c.getJSONObject(i).optString("text")) }.trim()
     }
 
+    /** Più foto in una sola richiesta (ogni foto preceduta dalla sua etichetta). */
+    suspend fun askImages(imgs: List<Pair<String, String>>, prompt: String): String {
+        val content = JSONArray()
+        for ((label, img) in imgs) {
+            content.put(JSONObject().put("type", "text").put("text", label))
+            content.put(JSONObject().put("type", "image").put("source", JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", img)))
+        }
+        content.put(JSONObject().put("type", "text").put("text", prompt))
+        val msg = JSONArray().put(JSONObject().put("role", "user").put("content", content))
+        val res = call("Sei gli occhi di un piccolo robot. Rispondi esattamente nel formato richiesto.", msg, withTools = false, maxTokens = 4000)
+        val c = res.getJSONArray("content")
+        return buildString { for (i in 0 until c.length()) append(c.getJSONObject(i).optString("text")) }.trim()
+    }
+
     /** Elenca gli oggetti in una foto (per il giro di esplorazione). */
     suspend fun listObjects(imgBase64: String): String {
         val msg = JSONArray().put(JSONObject().put("role", "user").put("content", JSONArray()
@@ -128,10 +142,10 @@ class ClaudeBrain(private val prefs: Prefs) {
         return buildString { for (i in 0 until c.length()) append(c.getJSONObject(i).optString("text")) }.trim()
     }
 
-    private suspend fun call(system: String, messages: JSONArray, withTools: Boolean = true): JSONObject = withContext(Dispatchers.IO) {
+    private suspend fun call(system: String, messages: JSONArray, withTools: Boolean = true, maxTokens: Int = 600): JSONObject = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("model", prefs.claudeModel)
-            .put("max_tokens", 600)
+            .put("max_tokens", maxTokens)
             .put("system", system)
             .put("messages", messages)
         if (withTools) body.put("tools", tools())
