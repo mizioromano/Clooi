@@ -728,6 +728,9 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
      * Giro di 360° a passi di 30°: punti (metri) intorno al robot, nel sistema della prova (angoli dal giroscopio).
      * Restituisce anche i dati grezzi per il registro.
      */
+    /** Direzioni dell'ultimo giro in cui il laser non ha visto niente entro 4 m (punti a 3 m, nel sistema del giro). */
+    private var lastOpen: List<FloatArray> = emptyList()
+
     private suspend fun scan360(label: String): Pair<List<FloatArray>, Double> {
         val scans = ArrayList<Pair<Double, IntArray>>()
         for (i in 0..12) {
@@ -738,8 +741,14 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             if (i < 12) { robot.turnDegrees(30.0, right = false); waitTurn() }
         }
         val pts = ArrayList<FloatArray>()
+        val open = ArrayList<FloatArray>()
         for ((h, g) in scans.dropLast(1)) for ((o, d) in horizontal(g)) {
-            if (d <= 0 || d > 4000) continue
+            if (d <= 0 || d > 4000) {
+                // nessun ritorno entro 4 m: lì è libero almeno per un bel pezzo (segno 3 m)
+                val a = Math.toRadians(h + 180 + o)
+                open += floatArrayOf((3.0 * kotlin.math.cos(a)).toFloat(), (-3.0 * kotlin.math.sin(a)).toFloat())
+                continue
+            }
             val a = Math.toRadians(h + 180 + o)          // la retrocamera guarda all'indietro
             pts += floatArrayOf((d / 1000.0 * kotlin.math.cos(a)).toFloat(), (-d / 1000.0 * kotlin.math.sin(a)).toFloat())
         }
@@ -751,6 +760,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             val r = d * 0.94 / 1000.0
             pts += floatArrayOf((r * kotlin.math.cos(a)).toFloat(), (-r * kotlin.math.sin(a)).toFloat())
         }
+        lastOpen = open
         return pts to mismatch(scans)
     }
 
@@ -923,17 +933,30 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
      * allarga gli ostacoli di 20 cm (mezzo robot + margine), cerca le "frontiere" (celle libere accanto a celle mai viste)
      * raggiungibili, sceglie il varco più grande e vicino, e restituisce le tappe in linea retta (al massimo 3 m in tutto).
      */
-    private fun planFrontier(scans: List<Pair<DoubleArray, List<FloatArray>>>, trail: List<DoubleArray>,
+    private fun planFrontier(scans: List<Pair<DoubleArray, List<FloatArray>>>, opens: List<List<FloatArray>>, trail: List<DoubleArray>,
                              px: Double, py: Double, failed: List<DoubleArray>): Pair<List<DoubleArray>, String>? {
         var minX = px; var maxX = px; var minY = py; var maxY = py
         for ((_, pts) in scans) for (p in pts) { minX = min(minX, p[0].toDouble()); maxX = max(maxX, p[0].toDouble()); minY = min(minY, p[1].toDouble()); maxY = max(maxY, p[1].toDouble()) }
         val g = Occ(minX - 1.0, minY - 1.0, ((maxX - minX + 2) / 0.1).toInt() + 1, ((maxY - minY + 2) / 0.1).toInt() + 1)
-        // raggi: libero fino al punto
-        for ((o, pts) in scans) {
-            val oi = g.ix(o[0]); val oj = g.iy(o[1])
-            for (p in pts) {
-                val pi = g.ix(p[0].toDouble()); val pj = g.iy(p[1].toDouble())
-                g.line(oi, oj, pi, pj) { i, j -> if (i == pi && j == pj) false else { if (g.ok(i, j)) g.s[j * g.w + i] = 1; true } }
+        // spazio visto libero da ogni fermata: per settori di 2° la distanza del primo ostacolo (o 3 m se niente),
+        // i settori vuoti presi dal vicino entro 6°; libere le celle più vicine di quella distanza
+        scans.forEachIndexed { si, (o, pts) ->
+            val prof = arrayOfNulls<Double>(180)
+            fun put(p: FloatArray, open: Boolean) {
+                val dx = p[0] - o[0]; val dy = p[1] - o[1]
+                val k = (((Math.toDegrees(atan2(dy, dx)) % 360) + 360) % 360 / 2).toInt() % 180
+                val d = hypot(dx, dy)
+                if (open) { if (prof[k] == null) prof[k] = d } else if (prof[k] == null || d < prof[k]!!) prof[k] = d
+            }
+            for (p in pts) put(p, false)
+            opens.getOrNull(si)?.forEach { put(it, true) }
+            val full = DoubleArray(180) { k -> intArrayOf(0, 1, -1, 2, -2, 3, -3).firstNotNullOfOrNull { dk -> prof[(k + dk + 180) % 180] } ?: -1.0 }
+            val i0 = g.ix(o[0]); val j0 = g.iy(o[1])
+            for (j in j0 - 40..j0 + 40) for (i in i0 - 40..i0 + 40) {
+                if (!g.ok(i, j)) continue
+                val dx = g.cx(i) - o[0]; val dy = g.cy(j) - o[1]
+                val k = (((Math.toDegrees(atan2(dy, dx)) % 360) + 360) % 360 / 2).toInt() % 180
+                if (full[k] > 0 && hypot(dx, dy) < full[k] - 0.1) g.s[j * g.w + i] = 1
             }
         }
         for (t in trail) g.line(g.ix(t[0]), g.iy(t[1]), g.ix(t[2]), g.iy(t[3])) { i, j -> if (g.ok(i, j) && g.s[j * g.w + i].toInt() == 0) g.s[j * g.w + i] = 1; true }
@@ -967,7 +990,8 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         fun isFrontier(c: Int): Boolean {
             if (dist[c] < 0) return false
             val i = c % g.w; val j = c / g.w
-            return arrayOf(1 to 0, -1 to 0, 0 to 1, 0 to -1).any { (di, dj) -> g.ok(i + di, j + dj) && g.s[(j + dj) * g.w + i + di].toInt() == 0 }
+            // accanto a una cella mai vista che non sia a ridosso di un muro (i buchi tra i punti di un muro non contano)
+            return arrayOf(1 to 0, -1 to 0, 0 to 1, 0 to -1).any { (di, dj) -> g.ok(i + di, j + dj) && g.s[(j + dj) * g.w + i + di].toInt() == 0 && !blocked[(j + dj) * g.w + i + di] }
         }
         val seen = BooleanArray(g.w * g.h)
         var best: Int? = null; var bestScore = 0.0; var bestSize = 0
@@ -986,7 +1010,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             if (cluster.size < 5) continue                         // meno di 50 cm: ombre dietro piccoli mobili
             val near = cluster.minByOrNull { dist[it] }!!
             val d = dist[near] * 0.1
-            if (d < 0.5) continue
+            if (d < 0.8) continue                                 // troppo vicino: lo vedrebbe già da qui
             val tx = g.cx(near % g.w); val ty = g.cy(near / g.w)
             if (failed.any { hypot(it[0] - tx, it[1] - ty) < 0.6 }) continue
             val score = cluster.size / (1.0 + d)
@@ -1148,6 +1172,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             val failed = ArrayList<DoubleArray>()         // mete dove non è riuscito ad andare
             val scans = ArrayList<Pair<DoubleArray, List<FloatArray>>>()   // per fermata: posizione e punti (mondo)
             val trail = ArrayList<DoubleArray>()          // tratti percorsi (x1, y1, x2, y2): lì è libero
+            val opens = ArrayList<List<FloatArray>>()     // per fermata: direzioni senza ritorno (mondo)
             val doorsSeen = ArrayList<FloatArray>(); val obstSeen = ArrayList<FloatArray>()
             val map = ArrayList<FloatArray>()
             val log = StringBuilder()
@@ -1171,6 +1196,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     val world = local.map { p -> floatArrayOf((c * p[0] - s * p[1] + px).toFloat(), (s * p[0] + c * p[1] + py).toFloat()) }
                     map.addAll(world)
                     scans += doubleArrayOf(px, py) to world
+                    opens += lastOpen.map { p -> floatArrayOf((c * p[0] - s * p[1] + px).toFloat(), (s * p[0] + c * p[1] + py).toFloat()) }
                     stations += doubleArrayOf(px, py, pth, err)
                     if (n == 1) rooms += Room(px, py, roomProfile(world, px, py))   // la stanza di partenza (per «solo questa stanza»)
                     log.appendLine("Fermata $n: x=${(px * 100).toInt()} y=${(py * 100).toInt()} cm, errore ${"%.1f".format(err)} cm, combaciamento ${"%.0f".format(mm * 100)}%")
@@ -1188,7 +1214,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     if (!singleRoom) {
                         // tutta la casa: esplorazione a "frontiere" — va al bordo tra spazio visto libero e spazio mai visto,
                         // seguendo un percorso tra gli ostacoli (anche oltre le porte), e rifà il giro solo lì
-                        val plan = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { planFrontier(scans, trail, px, py, failed) }
+                        val plan = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { planFrontier(scans, opens, trail, px, py, failed) }
                         if (plan == null) { log.appendLine("Non c'è più spazio inesplorato raggiungibile: casa finita."); break }
                         val (wps, info) = plan
                         Trace.log("MAPPA esploro: $info, tappe ${wps.joinToString(" ") { "(${(it[0] * 100).toInt()},${(it[1] * 100).toInt()})" }}")
