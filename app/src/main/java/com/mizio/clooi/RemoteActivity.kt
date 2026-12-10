@@ -169,6 +169,7 @@ class RemoteActivity : ComponentActivity() {
                 appendLine("Sollevato    : ${if (robot.isLifted) "SÌ" else "no"}")
                 appendLine("Ostacolo dav.: $front${if (robot.frontBlockedNow) "  → BLOCCA L'AVANTI" else ""}")
                 appendLine("Ultimo sens. : ${robot.lastSensor}")
+                appendLine("Giroscopio   : ${if (robot.hasGyro) "attivo" else "spento"} · ultimo giro misurato ${robot.lastTurnMeasured?.let { "%.0f°".format(it) } ?: "—"} · scivola ${"%.0f".format(prefs.turnOvershoot)}°")
                 appendLine("Calibrazione : ${"%.0f".format(prefs.cmPerSec)} cm/s a vel. ${prefs.calibSpeed} · ${"%.0f".format(prefs.degPerSec)}°/s")
             }
             main.postDelayed(this, 200)

@@ -12,6 +12,10 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -531,9 +535,97 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
     fun correctTurn(actual: Double): Boolean {
         val req = lastDegRequest ?: return false
         if (actual <= 0) return false
-        prefs.degPerSec = (prefs.degPerSec * actual / req).toFloat().coerceIn(5f, 1000f)
+        if (hasGyro) prefs.gyroScale = (prefs.gyroScale * req / actual).toFloat().coerceIn(0.3f, 3f)
+        else prefs.degPerSec = (prefs.degPerSec * actual / req).toFloat().coerceIn(5f, 1000f)
         lastDegRequest = null
         return true
+    }
+
+    // ================= Giri precisi col giroscopio del telefono =================
+    // Il telefono gira insieme al robot: il giroscopio misura di quanti gradi ha girato davvero.
+
+    private val sensors = ctx.getSystemService(SensorManager::class.java)
+    private val gyroSensor: Sensor? = sensors?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+    private val gravitySensor: Sensor? = sensors?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+    val hasGyro get() = gyroSensor != null && prefs.useGyro
+    @Volatile private var yaw = 0.0              // gradi girati (attorno alla verticale)
+    private var up = floatArrayOf(0f, 0f, 9.81f) // direzione "su" in coordinate del telefono
+    private var lastGyroNs = 0L
+    private var gyroOn = false
+    var lastTurnMeasured: Double? = null; private set
+
+    private val gyroListener = object : SensorEventListener {
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        override fun onSensorChanged(e: SensorEvent) {
+            when (e.sensor.type) {
+                Sensor.TYPE_GRAVITY -> up = e.values.copyOf()
+                Sensor.TYPE_GYROSCOPE -> {
+                    if (lastGyroNs != 0L) {
+                        val dt = (e.timestamp - lastGyroNs) / 1e9
+                        val gn = kotlin.math.sqrt((up[0] * up[0] + up[1] * up[1] + up[2] * up[2]).toDouble()).coerceAtLeast(1e-3)
+                        // velocità di rotazione attorno alla verticale, qualunque sia l'inclinazione del telefono
+                        val rate = (e.values[0] * up[0] + e.values[1] * up[1] + e.values[2] * up[2]) / gn
+                        if (dt in 0.0..0.2) yaw += Math.toDegrees(rate * dt)
+                    }
+                    lastGyroNs = e.timestamp
+                }
+            }
+        }
+    }
+
+    private fun gyroStart() {
+        if (gyroOn) return
+        gyroOn = true
+        lastGyroNs = 0L
+        gravitySensor?.let { sensors?.registerListener(gyroListener, it, SensorManager.SENSOR_DELAY_GAME) }
+        gyroSensor?.let { sensors?.registerListener(gyroListener, it, SensorManager.SENSOR_DELAY_FASTEST) }
+    }
+
+    private fun gyroStop() {
+        if (!gyroOn) return
+        gyroOn = false
+        sensors?.unregisterListener(gyroListener)
+    }
+
+    /** Gira esattamente di [deg] gradi misurandoli col giroscopio; rallenta vicino all'obiettivo. */
+    fun turnDegrees(deg: Double, right: Boolean) {
+        if (!isReady) return
+        stop()
+        val token = gestureToken
+        val target = abs(deg) * prefs.gyroScale
+        val sign = if (right) -1 else 1
+        gyroStart()
+        val startMs = SystemClock.elapsedRealtime()
+        val timeoutMs = (target / 20.0 * 1000).toLong() + 4000 // anche se gira piano (20°/s) non resta bloccato
+        main.postDelayed(object : Runnable {
+            override fun run() {
+                if (gestureToken != token || !isReady) { gyroStop(); return }
+                val done = abs(yaw)
+                val remaining = target - done - prefs.turnOvershoot
+                if (remaining <= 0 || SystemClock.elapsedRealtime() - startMs > timeoutMs) {
+                    speed = 0; turn = 0; motionDeadline = 0
+                    val stoppedAt = done
+                    // dopo lo stop misura quanto "scivola" per migliorare la prossima volta
+                    main.postDelayed({
+                        val total = abs(yaw)
+                        lastTurnMeasured = total / prefs.gyroScale
+                        val slide = (total - stoppedAt).coerceIn(0.0, 40.0)
+                        prefs.turnOvershoot = (prefs.turnOvershoot * 0.6f + slide.toFloat() * 0.4f)
+                        gyroStop()
+                    }, 500)
+                    return
+                }
+                val power = when {
+                    remaining < 20 -> (TURN_POWER * 0.75).toInt()
+                    remaining < 60 -> TURN_POWER
+                    else -> (TURN_POWER * 1.4).toInt()
+                }
+                move(0, sign * power, 0.2, raw = true)
+                main.postDelayed(this, 20)
+            }
+        }, 60)
+        // azzera dopo aver avviato i sensori
+        yaw = 0.0
     }
 
     fun play(g: Gesture, seconds: Double? = null, cm: Double? = null, deg: Double? = null) {
@@ -565,11 +657,14 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
                 drive(0, 100, 1.3, 450); head(c - 70, 200); head(c, 900)
             }
             Gesture.WIGGLE -> for (i in 0 until 4) drive(0, if (i % 2 == 0) 70 else -70, .2, if (i == 0) 0 else 250)
-            Gesture.SPIN -> drive(0, TURN_POWER, seconds ?: secondsForDeg(deg ?: 360.0), 0)
+            Gesture.SPIN -> if (seconds == null && hasGyro) { turnDegrees(deg ?: 360.0, right = false); return }
+                            else drive(0, TURN_POWER, seconds ?: secondsForDeg(deg ?: 360.0), 0)
             Gesture.FORWARD -> drive(top, 0, seconds ?: cm?.let { secondsForCm(it) } ?: 3.0, 0)
             Gesture.BACK -> drive(-top, 0, seconds ?: cm?.let { secondsForCm(it) } ?: 2.0, 0)
-            Gesture.TURN_LEFT -> drive(0, TURN_POWER, seconds ?: secondsForDeg(deg ?: 90.0), 0)
-            Gesture.TURN_RIGHT -> drive(0, -TURN_POWER, seconds ?: secondsForDeg(deg ?: 90.0), 0)
+            Gesture.TURN_LEFT -> if (seconds == null && hasGyro) { turnDegrees(deg ?: 90.0, right = false); return }
+                                 else drive(0, TURN_POWER, seconds ?: secondsForDeg(deg ?: 90.0), 0)
+            Gesture.TURN_RIGHT -> if (seconds == null && hasGyro) { turnDegrees(deg ?: 90.0, right = true); return }
+                                  else drive(0, -TURN_POWER, seconds ?: secondsForDeg(deg ?: 90.0), 0)
             Gesture.LOOK_UP -> { head(max(0, c - 100), 0); head(c, 2500) }
             Gesture.LOOK_DOWN -> { head(min(255, c + 90), 0); head(c, 2500) }
             Gesture.EXCITED -> { drive(70, 0, .18, 0); drive(-70, 0, .18, 230); drive(70, 0, .18, 230); drive(-70, 0, .18, 230); head(c - 60, 100); head(c, 300) }

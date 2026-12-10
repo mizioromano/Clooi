@@ -105,6 +105,21 @@ class Prefs(ctx: Context) {
         get() = sp.getFloat("degPerSec", 90f)
         set(v) = sp.edit().putFloat("degPerSec", v).apply()
 
+    /** Usa il giroscopio del telefono per girare di angoli precisi. */
+    var useGyro: Boolean
+        get() = sp.getBoolean("useGyro", true)
+        set(v) = sp.edit().putBoolean("useGyro", v).apply()
+
+    /** Correzione dei gradi misurati dal giroscopio (1 = nessuna). */
+    var gyroScale: Float
+        get() = sp.getFloat("gyroScale", 1f)
+        set(v) = sp.edit().putFloat("gyroScale", v).apply()
+
+    /** Gradi di "scivolamento" dopo lo stop (imparati da solo). */
+    var turnOvershoot: Float
+        get() = sp.getFloat("turnOvershoot", 5f)
+        set(v) = sp.edit().putFloat("turnOvershoot", v).apply()
+
     /** Velocità massima delle ruote (10–127). */
     var maxSpeed: Int
         get() = sp.getInt("maxSpeed", 100)
