@@ -57,7 +57,7 @@ class RemoteActivity : ComponentActivity() {
         }
         val mid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
         mid.addView(TextView(this).apply { text = "Telecomando Clooi"; setTextColor(accent); textSize = 18f })
-        mid.addView(info, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        mid.addView(info, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(btn("STOP") { robot.stop() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(btn("Freno: ${onOff(prefs.frontBrake)}") { prefs.frontBrake = !prefs.frontBrake; (it as Button).text = "Freno: ${onOff(prefs.frontBrake)}" },
@@ -83,7 +83,8 @@ class RemoteActivity : ComponentActivity() {
             }
         })
         mid.addView(btn("Turbo sperimentale FF02: ${onOff(prefs.turbo)}") { prefs.turbo = !prefs.turbo; (it as Button).text = "Turbo sperimentale FF02: ${onOff(prefs.turbo)}" })
-        root.addView(mid, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.6f))
+        val midScroll = android.widget.ScrollView(this).apply { addView(mid) }
+        root.addView(midScroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.6f))
 
         // --- destra: testa e velocità
         val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
