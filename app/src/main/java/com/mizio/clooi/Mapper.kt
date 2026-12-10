@@ -153,7 +153,7 @@ class Mapper(
      * [startX]/[startY]: dove si trova all'inizio (per la mappa di tutta la casa, coordinate comuni);
      * [resetHeading]: false per continuare la direzione del giroscopio della stanza precedente.
      */
-    suspend fun run(maxStations: Int = 3, startX: Double = 0.0, startY: Double = 0.0, resetHeading: Boolean = true): RoomMap {
+    suspend fun run(maxStations: Int = 1, startX: Double = 0.0, startY: Double = 0.0, resetHeading: Boolean = true): RoomMap {
         val map = RoomMap("stanza-" + System.currentTimeMillis(), "Stanza", System.currentTimeMillis())
         val votes = HashMap<String, Int>()
         robot.stop()

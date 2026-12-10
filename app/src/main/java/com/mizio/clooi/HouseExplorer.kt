@@ -93,7 +93,7 @@ class HouseExplorer(
         suspend fun mapHere(): RoomMap {
             status("Stanza ${rooms.size + 1}: la mappo…")
             val mapper = newMapper()
-            val m = mapper.run(3, robot.poseX, robot.poseY, resetHeading = false)
+            val m = mapper.run(1, robot.poseX, robot.poseY, resetHeading = false)
             Trace.log("STANZA ${rooms.size + 1}: oggetti=${m.objects.size} porte=${m.objects.count { it.type == "porta" }} tipo=${mapper.guessedRoom}")
             m.houseId = houseId
             m.name = mapper.guessedRoom.replaceFirstChar { it.uppercase() }.ifEmpty { "Stanza" }
