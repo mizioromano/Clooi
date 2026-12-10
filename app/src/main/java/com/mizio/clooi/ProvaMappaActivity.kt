@@ -945,7 +945,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         if (t != null) { t.speak(text, android.speech.tts.TextToSpeech.QUEUE_ADD, null, "clooi"); return }
         tts = android.speech.tts.TextToSpeech(this) { st ->
             if (st == android.speech.tts.TextToSpeech.SUCCESS) {
-                tts?.language = java.util.Locale.ITALIAN
+                tts?.setLanguage(java.util.Locale.ITALIAN)
                 tts?.speak(text, android.speech.tts.TextToSpeech.QUEUE_ADD, null, "clooi")
             }
         }
