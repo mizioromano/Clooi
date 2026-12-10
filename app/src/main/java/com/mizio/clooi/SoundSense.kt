@@ -4,10 +4,9 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import com.google.mediapipe.tasks.audio.audioclassifier.AudioClassifier
-import com.google.mediapipe.tasks.components.containers.AudioData
-import com.google.mediapipe.tasks.core.BaseOptions
-import com.google.mediapipe.tasks.audio.core.RunningMode
+import org.tensorflow.lite.Interpreter
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.Executors
 
 /**
@@ -22,15 +21,24 @@ class SoundSense(ctx: Context) {
 
     private val main = Handler(Looper.getMainLooper())
     private val exec = Executors.newSingleThreadExecutor()
-    private val classifier: AudioClassifier? = try {
-        AudioClassifier.createFromOptions(ctx, AudioClassifier.AudioClassifierOptions.builder()
-            .setBaseOptions(BaseOptions.builder().setModelAssetPath("yamnet.tflite").build())
-            .setRunningMode(RunningMode.AUDIO_CLIPS)
-            .setMaxResults(5)
-            .build())
-    } catch (_: Exception) { null }
+    /** Errore di caricamento (per la diagnostica). */
+    var error = ""; private set
 
-    val available get() = classifier != null
+    private val labels: List<String> = try {
+        ctx.assets.open("yamnet_class_map.csv").bufferedReader().readLines().drop(1).map { line ->
+            // index,mid,display_name (il nome può avere virgole tra virgolette)
+            val parts = line.split(',', limit = 3)
+            parts.getOrElse(2) { "" }.trim().trim('"')
+        }
+    } catch (e: Throwable) { error = "etichette: ${e.message}"; emptyList() }
+
+    private val classifier: Interpreter? = try {
+        val fd = ctx.assets.openFd("yamnet.tflite")
+        val buf = java.io.FileInputStream(fd.fileDescriptor).channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength)
+        Interpreter(buf, Interpreter.Options().setNumThreads(2))
+    } catch (e: Throwable) { error = "modello: ${e.message}"; null }
+
+    val available get() = classifier != null && labels.isNotEmpty()
 
     private val window = FloatArray(15600) // ~1 s a 16 kHz
     private var filled = 0
@@ -58,7 +66,7 @@ class SoundSense(ctx: Context) {
 
     /** Riceve l'audio grezzo (16 kHz mono) dall'orecchio. */
     fun feed(buf: ShortArray, n: Int) {
-        if (classifier == null) return
+        if (!available) return
         var i = 0
         while (i < n) {
             val take = minOf(n - i, window.size - filled)
@@ -78,14 +86,26 @@ class SoundSense(ctx: Context) {
     private fun classify(samples: FloatArray) {
         val c = classifier ?: return
         try {
-            val data = AudioData.create(AudioData.AudioDataFormat.builder().setNumOfChannels(1).setSampleRate(16000f).build(), samples.size)
-            data.load(samples)
-            val res = c.classify(data)
-            val cats = res.classificationResults().firstOrNull()?.classifications()?.firstOrNull()?.categories() ?: return
+            // l'ingresso può essere [15600] o [1, 15600]
+            val inShape = c.getInputTensor(0).shape()
+            if (inShape.size == 1 && inShape[0] != samples.size) c.resizeInput(0, intArrayOf(samples.size))
+            c.allocateTensors()
+            val input = ByteBuffer.allocateDirect(samples.size * 4).order(ByteOrder.nativeOrder())
+            samples.forEach { input.putFloat(it) }
+            input.rewind()
+            val outShape = c.getOutputTensor(0).shape()
+            val rows = if (outShape.size == 2) outShape[0] else 1
+            val cols = outShape.last()
+            val out = Array(rows) { FloatArray(cols) }
+            if (outShape.size == 2) c.run(input, out) else { val o1 = FloatArray(cols); c.run(input, o1); out[0] = o1 }
+            val scores = FloatArray(cols) { k -> out.map { it[k] }.average().toFloat() }
+            val top = scores.indices.sortedByDescending { scores[it] }.take(5)
             val seen = HashSet<String>()
-            for (cat in cats) {
-                val kind = kindOf(cat.categoryName()) ?: continue
-                if (cat.score() < 0.35f || !seen.add(kind)) continue
+            for (idx in top) {
+                val kind = kindOf(labels.getOrElse(idx) { "" }) ?: continue
+                val score = scores[idx]
+                val minScore = if (kind in setOf("russare", "fischio", "pianto")) 0.55f else 0.35f
+                if (score < minScore || !seen.add(kind)) continue
                 // la musica deve durare un po' (3 s), gli altri suoni bastano una volta
                 val need = if (kind == "musica") 3 else 1
                 val s = (streak[kind] ?: 0) + 1
@@ -95,7 +115,6 @@ class SoundSense(ctx: Context) {
                 val cooldown = if (kind == "musica") 120_000L else 20_000L
                 if (now - (lastFired[kind] ?: 0L) < cooldown) continue
                 lastFired[kind] = now
-                val score = cat.score()
                 main.post { onSound?.invoke(kind, score) }
             }
             streak.keys.toList().forEach { if (it !in seen) streak[it] = 0 }

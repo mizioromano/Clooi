@@ -229,7 +229,7 @@ class MainActivity : ComponentActivity(), Body {
             else -> ""
         }
         val music = if (bpmText.isNotEmpty()) " · $bpmText" else ""
-        val senses = if (prefs.showHeard) "\n${watcher.debug}" + (if (!sound.available) " · suoni: modello mancante" else " · 🔊 ${lastSoundHeard.ifEmpty { "—" }}") else ""
+        val senses = if (prefs.showHeard) "\n${watcher.debug}" + (if (!sound.available) " · suoni: ${sound.error}" else " · 🔊 ${lastSoundHeard.ifEmpty { "—" }}") else ""
         statusView.text = "$robotStatus$bat$ear$music\n$nanoStatus$free · $mode" + senses
     }
 

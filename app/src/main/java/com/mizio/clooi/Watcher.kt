@@ -57,13 +57,14 @@ class Watcher(
         FaceDetectorOptions.Builder().setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL).build())
 
+    private var handsError = ""
     private val hands: GestureRecognizer? = try {
         GestureRecognizer.createFromOptions(ctx, GestureRecognizer.GestureRecognizerOptions.builder()
             .setBaseOptions(BaseOptions.builder().setModelAssetPath("gesture_recognizer.task").build())
             .setRunningMode(RunningMode.IMAGE)
             .setNumHands(1)
             .build())
-    } catch (_: Exception) { null }
+    } catch (e: Throwable) { handsError = (e.message ?: e.javaClass.simpleName).take(80); null }
     val handsAvailable get() = hands != null
 
     private val sensors = ctx.getSystemService(SensorManager::class.java)
@@ -85,7 +86,7 @@ class Watcher(
     @Volatile private var dbgFaces = 0
     @Volatile private var dbgHand = "—"
     @Volatile private var dbgFrames = 0
-    val debug: String get() = "👁 visi $dbgFaces · ✋ " + (if (hands == null) "modello mani mancante" else dbgHand) + " · fotogrammi $dbgFrames"
+    val debug: String get() = "👁 visi $dbgFaces · ✋ " + (if (hands == null) "mani: $handsError" else dbgHand) + " · fotogrammi $dbgFrames"
 
     /** Gioco in corso: guarda la mano più spesso. */
     @Volatile var eager = false

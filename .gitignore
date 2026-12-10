@@ -10,3 +10,4 @@ server/*.bin
 app/src/main/assets/model-it/
 app/src/main/assets/*.task
 app/src/main/assets/*.tflite
+app/src/main/assets/*.csv

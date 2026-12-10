@@ -11,8 +11,8 @@ android {
         applicationId = "com.mizio.clooi"
         minSdk = 33          // Android 13+: Bluetooth moderno; Gemini Nano c'è solo su telefoni recenti
         targetSdk = 35
-        versionCode = 27
-        versionName = "0.27"
+        versionCode = 28
+        versionName = "0.28"
         // solo telefoni a 64 bit moderni (come l'S25): l'APK pesa molto meno
         ndk { abiFilters += listOf("arm64-v8a") }
     }
@@ -75,7 +75,7 @@ dependencies {
 
     // Gesti della mano e suoni dell'ambiente (MediaPipe, sul telefono)
     implementation("com.google.mediapipe:tasks-vision:0.10.20")
-    implementation("com.google.mediapipe:tasks-audio:0.10.20")
+    implementation("org.tensorflow:tensorflow-lite:2.16.1")
 
     // Fotocamera (per "cosa vedi?")
     val camerax = "1.4.2"
