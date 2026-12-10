@@ -43,6 +43,7 @@ class MapActivity : ComponentActivity() {
         bar.addView(spinner, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         bar.addView(Button(this).apply { text = "Rinomina"; isAllCaps = false; setOnClickListener { rename() } })
         bar.addView(Button(this).apply { text = "Elimina"; isAllCaps = false; setOnClickListener { delete() } })
+        bar.addView(Button(this).apply { text = "Cancella tutte"; isAllCaps = false; setOnClickListener { deleteAll() } })
         root.addView(bar)
         info = TextView(this).apply { setTextColor(Color.parseColor("#995FF5E0")); textSize = 12f }
         root.addView(info)
@@ -86,6 +87,13 @@ class MapActivity : ComponentActivity() {
         val m = current ?: return
         AlertDialog.Builder(this).setTitle("Eliminare la mappa «${m.name}»?").setMessage("Non si può annullare.")
             .setPositiveButton("Elimina") { _, _ -> store.delete(m.id); reload() }
+            .setNegativeButton("Annulla", null).show()
+    }
+
+    private fun deleteAll() {
+        if (maps.isEmpty()) return
+        AlertDialog.Builder(this).setTitle("Cancellare TUTTE le mappe (${maps.size})?").setMessage("Si riparte da zero. Non si può annullare.")
+            .setPositiveButton("Cancella tutte") { _, _ -> maps.forEach { store.delete(it.id) }; LooiBle.get(this).forgetPose(); reload() }
             .setNegativeButton("Annulla", null).show()
     }
 

@@ -22,7 +22,7 @@ import kotlin.math.sin
 class Mapper(
     private val robot: LooiBle,
     private val store: MapStore,
-    private val camFrame: suspend (back: Boolean) -> String?, // fotogramma dal video (posteriore o frontale)
+    private val frame: suspend () -> String?,             // fotogramma dal video della retrocamera
     private val distanceAhead: suspend () -> Double?,     // distanza al centro (messa a fuoco), cm
     private val vision: suspend (imgs: List<Pair<String, String>>, prompt: String) -> String,
     private val status: (String) -> Unit
@@ -32,6 +32,7 @@ class Mapper(
         const val HALF_FOV = 35.0
         const val FRAMES = 12                 // un fotogramma ogni 30°
         const val SPIN_SPEED = 35.0           // gradi al secondo durante il giro panoramico
+        const val MAP_HEAD = 255              // posizione della testa durante la mappa (fissa)
 
         fun prompt(n: Int) = """
             Sei gli occhi di un piccolo robot alto 15 cm che sta facendo la mappa di una stanza.
@@ -41,9 +42,7 @@ class Mapper(
             Per ogni foto:
             - spazio_libero_cm: quanta strada libera c'è dritto davanti (a livello del pavimento, per un robot alto 15 cm) prima di urtare qualcosa o cadere da un bordo.
             - oggetti: solo cose ben riconoscibili (al massimo 6 per foto), nomi brevi in italiano.
-              tipo: mobile, porta, passaggio, finestra, elettrodomestico, persona, animale, altro.
-              MOLTO IMPORTANTE: segnala ogni porta (aperta o chiusa) e ogni "passaggio" (apertura senza porta, arco, corridoio,
-              varco verso un'altra stanza), anche se lontano o visto di sbieco; per una porta aperta scrivi nel nome "porta aperta".
+              tipo: mobile, porta, finestra, elettrodomestico, persona, animale, altro. Porte e finestre sono importanti.
               x: posizione orizzontale nella foto da -1 (bordo sinistro) a 1 (bordo destro). distanza_cm: stima dal robot.
             Se lo stesso oggetto compare in più foto, mettilo in ognuna con la sua x.
             stanza: che tipo di stanza sembra ("" se non si capisce).
@@ -58,10 +57,8 @@ class Mapper(
 
     private var manualHeading = 0.0
     private fun heading() = if (robot.hasGyro) robot.heading else manualHeading
-    private var useRear = true
-    private suspend fun frame() = camFrame(useRear)
-    /** Direzione in cui guarda la fotocamera usata (la posteriore è opposta alla faccia). */
-    private fun camHeading() = heading() + if (useRear) 180.0 else 0.0
+    /** Direzione in cui guarda la retrocamera (opposta alla faccia). */
+    private fun camHeading() = heading() + 180.0
 
     private suspend fun waitStill(timeoutMs: Long = 20_000) {
         delay(150)
@@ -161,11 +158,10 @@ class Mapper(
         val votes = HashMap<String, Int>()
         robot.stop()
         if (resetHeading) robot.startHeading()
-        status("Inclino la testa…")
-        delay(300)
-        val (_, tilt) = sweepHead(robot)
-        useRear = abs(tilt) < 0.3 || tilt < 0
-        Trace.log("MAPPA STANZA con fotocamera ${if (useRear) "posteriore" else "frontale"}")
+        // testa sempre nella stessa posizione per tutte le scansioni (la più in avanti: retrocamera meno verso il pavimento)
+        robot.setHead(MAP_HEAD)
+        delay(700)
+        Trace.log("MAPPA: testa fissa a $MAP_HEAD, punto di partenza (${startX.toInt()}, ${startY.toInt()})")
         if (resetHeading) manualHeading = 0.0
         var px = startX
         var py = startY
@@ -183,8 +179,10 @@ class Mapper(
                     f
                 }
                 status("Punto ${st + 1}: riconosco mobili, porte e finestre…")
-                val raw = try { vision(shots.mapIndexed { i, s -> "Foto ${i + 1}" to s.img }, prompt(shots.size)) } catch (_: Exception) { "" }
+                var err = ""
+                val raw = try { vision(shots.mapIndexed { i, s -> "Foto ${i + 1}" to s.img }, prompt(shots.size)) } catch (e: Exception) { err = e.message ?: "errore"; "" }
                 val j = parse(raw)
+                Trace.log("MAPPA punto ${st + 1}: foto=${shots.size} risposta=${raw.length} car. stanza=${j?.optString("stanza")}" + if (err.isNotEmpty()) " ERRORE: $err" else "")
                 val free = DoubleArray(shots.size)
                 if (j != null) {
                     j.optString("stanza").trim().lowercase().takeIf { it.isNotEmpty() }?.let { votes[it] = (votes[it] ?: 0) + 1 }
@@ -237,13 +235,13 @@ class Mapper(
                 var done = 0.0
                 var blocked = false
                 while (done < want - 5) {
-                    val ahead = if (useRear) try { distanceAhead() } catch (_: Exception) { null } else null
+                    val ahead = try { distanceAhead() } catch (_: Exception) { null }
                     if (ahead != null && ahead < 45) { blocked = true; break }
                     val step = min(40.0, want - done)
                     val odo0 = robot.odometerCm
-                    robot.play(if (useRear) Gesture.BACK else Gesture.FORWARD, null, step, null)
+                    robot.play(Gesture.BACK, null, step, null)
                     waitStill(10_000)
-                    val moved = abs(odo0 - robot.odometerCm)
+                    val moved = (odo0 - robot.odometerCm).coerceAtLeast(0.0)
                     val b = Math.toRadians(camHeading())
                     px += moved * cos(b)
                     py += moved * sin(b)
@@ -259,7 +257,7 @@ class Mapper(
             endX = px; endY = py
         } finally {
             robot.stop()
-            robot.setHead(robot.headCenter)
+            // la testa resta abbassata: la rimette dritta chi ha chiesto la mappa, alla fine di tutto
         }
         guessedRoom = votes.maxByOrNull { it.value }?.key ?: ""
         return map

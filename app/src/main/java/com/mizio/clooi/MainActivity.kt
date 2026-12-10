@@ -532,7 +532,7 @@ class MainActivity : ComponentActivity(), Body {
                 if (destRoom.houseId == null || destRoom.houseId != house) {
                     say("${destRoom.name} è in un'altra mappa: non so come arrivarci da qui.", Expression.CONFUSED); return@launch
                 }
-                val ex = HouseExplorer(robot, maps, { newMapper() }, { newLocalizer() }, { eyes.focusDistanceCm() }, { b -> eyes.grabFrame(back = b) }, { img, p -> brain.askImageJson(img, p) }, { s -> caption.text = s }, { }, { m -> askHelp(m) }, { imgs, p -> brain.askImagesJson(imgs, p) }, { q -> askAndListen(q) })
+                val ex = HouseExplorer(robot, maps, { newMapper() }, { s -> caption.text = s }) { }
                 if (!ex.travel(here.id, destRoom.id)) { say("Non riesco ad arrivare in ${destRoom.name}.", Expression.SAD); return@launch }
             }
             val ok = Navigator(robot, { s -> caption.text = s }, { eyes.focusDistanceCm() }).goTo(tx, ty, stopAt)
@@ -634,6 +634,7 @@ class MainActivity : ComponentActivity(), Body {
             face.expression = Expression.THINKING
             val m = try { mapper.run() } catch (e: kotlinx.coroutines.CancellationException) { robot.stopHeading(); throw e } catch (_: Exception) { null }
             if (m == null) { robot.stopHeading(); say("Qualcosa è andato storto durante la mappatura.", Expression.SAD); return@launch }
+            robot.setHead(robot.headCenter)
             // da adesso sa dove si trova in questa stanza (giroscopio + contachilometri)
             robot.localize(m.id, mapper.endX, mapper.endY)
             m.name = mapper.guessedRoom.replaceFirstChar { it.uppercase() }.ifEmpty { "Stanza ${maps.all().size + 1}" }
@@ -645,7 +646,7 @@ class MainActivity : ComponentActivity(), Body {
     private fun newLocalizer() = Localizer(robot, maps, { b -> eyes.grabFrame(back = b) }, { eyes.focusDistanceCm() },
         { imgs, p -> brain.askImagesJson(imgs, p) }) { s -> caption.text = s }
 
-    private fun newMapper() = Mapper(robot, maps, { b -> eyes.grabFrame(back = b) }, { eyes.focusDistanceCm() },
+    private fun newMapper() = Mapper(robot, maps, { eyes.grabFrame(back = true) }, { eyes.focusDistanceCm() },
         { imgs, p -> brain.askImagesJson(imgs, p) }) { s -> caption.text = s }
 
     /** Mappa tutta la casa da solo, passando per le porte aperte. */
@@ -654,10 +655,10 @@ class MainActivity : ComponentActivity(), Body {
         if (!robot.isReady) { say("Per mappare devo avere il corpo collegato.", Expression.SAD); return }
         if (!brain.canSee) { say("Per riconoscere stanze e porte mi serve la chiave di Gemini o di Claude.", Expression.SAD); return }
         mapJob = lifecycleScope.launch {
-            say("Ok, mappo tutta la casa! Mettimi al centro della prima stanza e lasciate le porte aperte. Per fermarmi chiamami.", Expression.HAPPY)
+            say("Ok, esploro tutta la casa! Lasciate le porte aperte. Per fermarmi chiamami.", Expression.HAPPY)
             kotlinx.coroutines.delay(4500)
             face.expression = Expression.THINKING
-            val ex = HouseExplorer(robot, maps, { newMapper() }, { newLocalizer() }, { eyes.focusDistanceCm() }, { b -> eyes.grabFrame(back = b) }, { img, p -> brain.askImageJson(img, p) }, { s -> caption.text = s }, { s -> if (!voice.speaking) voice.speak(s) }, { m -> askHelp(m) }, { imgs, p -> brain.askImagesJson(imgs, p) }, { q -> askAndListen(q) })
+            val ex = HouseExplorer(robot, maps, { newMapper() }, { s -> caption.text = s }) { s -> if (!voice.speaking) voice.speak(s) }
             val rooms = try { ex.run() } catch (e: kotlinx.coroutines.CancellationException) { robot.stop(); throw e } catch (_: Exception) { ex.rooms }
             caption.text = ""
             if (rooms.isEmpty()) { say("Non sono riuscito a mappare niente.", Expression.SAD); return@launch }
@@ -670,11 +671,7 @@ class MainActivity : ComponentActivity(), Body {
                 else -> ""
             }
             memory.event("ho mappato la casa: ${rooms.joinToString { it.name }}")
-            val doorInfo = when {
-                ex.doorsFound == 0 -> " Non ho visto nessuna porta aperta o passaggio da cui uscire: prova a mettermi più vicino a una porta, o con la porta ben visibile."
-                ex.doorsCrossed < ex.doorsFound -> " Ho provato ${ex.doorsFound} porte e ne ho passate ${ex.doorsCrossed}: " + ex.doorProblems.distinct().joinToString("; ") + "."
-                else -> ""
-            }
+            val doorInfo = ""
             say("Ho finito di esplorare! Ho mappato ${rooms.size} ${if (rooms.size == 1) "stanza" else "stanze"}: ${rooms.joinToString(", ") { it.name }}.$why$doorInfo I nomi li puoi cambiare nelle mappe.", Expression.HAPPY)
         }
     }
