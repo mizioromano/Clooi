@@ -11,8 +11,8 @@ android {
         applicationId = "com.mizio.clooi"
         minSdk = 33          // Android 13+: Bluetooth moderno; Gemini Nano c'è solo su telefoni recenti
         targetSdk = 35
-        versionCode = 20
-        versionName = "0.20"
+        versionCode = 21
+        versionName = "0.21"
     }
 
     signingConfigs {
@@ -63,6 +63,9 @@ dependencies {
     // Parola di attivazione offline (Vosk)
     implementation("net.java.dev.jna:jna:5.13.0@aar")
     implementation("com.alphacephei:vosk-android:0.3.47@aar")
+
+    // Riconoscimento dei visi sul telefono (gratis, offline)
+    implementation("com.google.mlkit:face-detection:16.1.7")
 
     // Fotocamera (per "cosa vedi?")
     val camerax = "1.4.2"

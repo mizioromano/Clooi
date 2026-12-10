@@ -37,6 +37,12 @@ class MainActivity : ComponentActivity(), Body {
     private lateinit var wake: WakeWord
     private val dancer = BeatDancer()
     private lateinit var maps: MapStore
+    private lateinit var memory: Memory
+    private lateinit var watcher: Watcher
+    private var presentName = ""
+    private var presentAt = 0L
+    private var lastStrangerGreet = 0L
+    private var lastFaceTurn = 0L
     private var mapJob: Job? = null
     private var bpmText = ""
     private var wakeState = ""
@@ -97,6 +103,10 @@ class MainActivity : ComponentActivity(), Body {
         }
         brain = Brain(prefs, nano, GeminiCloudBrain(prefs), ClaudeBrain(prefs))
         maps = MapStore(this)
+        memory = Memory(this)
+        watcher = Watcher(this, lifecycleScope, { eyes.grabFrame(back = false, maxSide = 480) }, { canWatch() },
+            { robot.currentSpeed != 0 && robot.currentTurn == 0 })
+        setupWatcher()
 
         findViewById<ImageButton>(R.id.settings).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
@@ -131,6 +141,7 @@ class MainActivity : ComponentActivity(), Body {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) wake.load()
         main.post(wakeLoop)
         main.postDelayed(idleLoop, 30_000)
+        watcher.start()
         refreshStatus()
         say("Ciao! Toccami la faccia per parlare con me.", Expression.HAPPY)
     }
@@ -175,6 +186,7 @@ class MainActivity : ComponentActivity(), Body {
 
     override fun onDestroy() {
         super.onDestroy()
+        watcher.stop()
         wake.destroy()
         main.removeCallbacksAndMessages(null)
         ears.cancel()
@@ -245,6 +257,7 @@ class MainActivity : ComponentActivity(), Body {
             Regex("tempo|ritmo|musica|canzone|questa|pezzo").containsMatchIn(lower)) {
             startDancing(null); return
         }
+        if (memoryCommand(lower, text)) return
         if (correction(lower)) return
         if (localizeCommand(lower)) return
         if (goToCommand(lower)) return
@@ -259,6 +272,7 @@ class MainActivity : ComponentActivity(), Body {
                 Reply("Ops, il mio cervello ha fatto cilecca. Riprova tra un attimo!", Expression.SAD)
             }
             reply.gesture?.let { gesture(it, reply.seconds, reply.cm, reply.deg) }
+            reply.remember?.let { memory.remember(it) }
             reply.goTo?.let { if (navigateTo(it)) { reply.expression?.let { e -> face.expression = e }; if (reply.text.isBlank()) return@launch } }
             // Comando eseguito senza niente da dire: solo il bip di conferma.
             if (reply.text.isBlank() && (reply.gesture != null || reply.source == "Claude")) { ack(); reply.expression?.let { face.expression = it }; return@launch }
@@ -569,6 +583,135 @@ class MainActivity : ComponentActivity(), Body {
 
     override fun goTo(target: String): Boolean = navigateTo(target)
 
+    override fun remember(fact: String) = memory.remember(fact)
+
+    // ================= Memoria e iniziativa =================
+
+    private fun canWatch(): Boolean =
+        prefs.faceWatch && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+            !voice.speaking && !ears.listening && !listenPending && thinkingJob?.isActive != true &&
+            mapJob?.isActive != true && scoutJob?.isActive != true && navJob?.isActive != true && !dancer.running
+
+    private fun setupWatcher() {
+        watcher.onFace = { x, y, _ ->
+            // segue il viso con gli occhi (l'immagine frontale non è specchiata: sinistra foto = sinistra del robot)
+            face.lookAt(-x, y * 0.6f)
+            val now = SystemClock.elapsedRealtime()
+            // se è molto di lato, gira un po' il corpo verso di te
+            if (prefs.idleMoves && robot.isReady && !robot.moving && kotlin.math.abs(x) > 0.55f && now - lastFaceTurn > 5000) {
+                lastFaceTurn = now
+                robot.play(if (x < 0) Gesture.TURN_LEFT else Gesture.TURN_RIGHT, null, null, 20.0)
+            }
+        }
+        watcher.onArrival = { img -> greetArrival(img) }
+        watcher.onBump = {
+            if (mapJob?.isActive != true && navJob?.isActive != true) {
+                robot.stop()
+                say(listOf("Ahi! Ho urtato qualcosa.", "Ops, c'è qualcosa davanti!").random(), Expression.SURPRISED)
+            }
+        }
+        watcher.onDark = { if (canWatch()) { face.expression = Expression.SLEEPY; say("Che buio… faccio un pisolino.", Expression.SLEEPY) } }
+        watcher.onLight = { if (canWatch()) say("Oh, è tornata la luce!", Expression.HAPPY) }
+    }
+
+    /** Arriva qualcuno: prova a riconoscerlo tra le persone che conosce e lo saluta. */
+    private suspend fun greetArrival(img: String) {
+        if (!canWatch()) return
+        lastActivity = SystemClock.elapsedRealtime()
+        face.expression = Expression.SURPRISED
+        var name = ""
+        if (memory.people.isNotEmpty() && brain.canSee) {
+            val refs = memory.people.mapNotNull { p -> memory.personPhotoB64(p)?.let { "Foto di riferimento: ${p.name}" to it } }
+            val raw = try {
+                brain.askImagesJson(refs + ("Foto attuale" to img),
+                    "Nella foto attuale c'è una delle persone delle foto di riferimento? Rispondi SOLO JSON: " +
+                        "{\"nome\":\"il nome della persona riconosciuta, oppure vuoto se non è nessuna di loro\"}")
+            } catch (_: Exception) { "" }
+            name = try { org.json.JSONObject(raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1)).optString("nome").trim() } catch (_: Exception) { "" }
+            if (memory.people.none { it.name.equals(name, true) }) name = ""
+        }
+        if (!canWatch()) return
+        if (name.isNotEmpty()) {
+            presentName = name; presentAt = SystemClock.elapsedRealtime()
+            memory.event("ho visto $name")
+            robot.play(Gesture.YES)
+            val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            val hello = when (hour) { in 5..11 -> "Buongiorno"; in 12..17 -> "Ciao"; else -> "Buonasera" }
+            say("$hello $name!", Expression.HAPPY)
+        } else {
+            val now = SystemClock.elapsedRealtime()
+            if (memory.people.isEmpty() && now - lastStrangerGreet > 2 * 3600_000L) {
+                lastStrangerGreet = now
+                say("Ciao! Se vuoi che mi ricordi di te, dimmi «Clooi, io sono…» e il tuo nome.", Expression.HAPPY)
+            } else face.expression = Expression.HAPPY
+        }
+    }
+
+    /** Comandi di memoria: ricordati che…, cosa ti ricordi, dimentica che…, io sono… */
+    private fun memoryCommand(lower: String, original: String): Boolean {
+        Regex("^(?:ehi |clooi,? )?(?:ricordati|ricorda|tieni a mente|segnati)(?: che| di)? (.+)$").find(lower)?.let { m ->
+            val what = m.groupValues[1].trim()
+            if (what.startsWith("la mia faccia") || what.startsWith("di me") || what.startsWith("chi sono")) { enrollFace(null); return true }
+            memory.remember(original.substring(original.length - what.length).trim())
+            robot.play(Gesture.YES)
+            say("Me lo ricordo!", Expression.HAPPY)
+            return true
+        }
+        if (Regex("cosa ti ricordi|cosa sai di me|che cosa ricordi|cosa hai in memoria").containsMatchIn(lower)) {
+            say(memory.spoken(), Expression.THINKING); return true
+        }
+        Regex("^(?:dimentica|dimenticati|scordati)(?: che| di)? (.+)$").find(lower)?.let { m ->
+            if (m.groupValues[1].contains("conversazione")) return false
+            val n = memory.forget(m.groupValues[1])
+            say(if (n > 0) "Fatto, l'ho dimenticato." else "Non trovo niente del genere nei miei ricordi.", Expression.NEUTRAL)
+            return true
+        }
+        Regex("^(?:io sono|mi chiamo|il mio nome è)\\s+([a-zà-ù]+)$").find(lower)?.let { m ->
+            val w = m.groupValues[1]
+            if (w in setOf("qui", "qua", "tornato", "tornata", "stanco", "stanca", "felice", "triste", "pronto", "pronta", "io", "arrivato", "arrivata")) return false
+            enrollFace(w); return true
+        }
+        return false
+    }
+
+    /** Salva il viso di chi ha davanti con il suo nome (se il nome manca lo chiede). */
+    private fun enrollFace(name: String?) {
+        if (name == null) {
+            say("Come ti chiami?", Expression.HAPPY)
+            main.postDelayed(object : Runnable {
+                override fun run() {
+                    if (voice.speaking) { main.postDelayed(this, 200); return }
+                    wake.pause(); listenPending = true
+                    main.postDelayed({
+                        listenPending = false
+                        ears.listen({ face.expression = Expression.LISTENING }, { t ->
+                            enrollFace(t.trim().split(Regex("\\s+")).last())
+                        }, { say("Non ho capito il nome.", Expression.CONFUSED) })
+                    }, 300)
+                }
+            }, 400)
+            return
+        }
+        val n = name.replaceFirstChar { it.uppercase() }
+        lifecycleScope.launch {
+            face.expression = Expression.SURPRISED
+            caption.text = "Guardami negli occhi…"
+            kotlinx.coroutines.delay(800)
+            var img: String? = null
+            repeat(4) {
+                val f = eyes.snapshotBase64(back = false)
+                if (f != null && watcher.hasFace(f)) { img = f; return@repeat }
+                kotlinx.coroutines.delay(700)
+            }
+            val ok = img
+            if (ok == null) { say("Non riesco a vederti bene in faccia. Mettiti davanti a me e riprova.", Expression.CONFUSED); return@launch }
+            memory.addPerson(n, ok)
+            presentName = n; presentAt = SystemClock.elapsedRealtime()
+            robot.play(Gesture.YES)
+            say("Piacere $n! Adesso mi ricorderò di te.", Expression.LOVE)
+        }
+    }
+
     override fun expression(e: Expression) { face.expression = e }
 
     override suspend fun photo(): String? {
@@ -583,7 +726,9 @@ class MainActivity : ComponentActivity(), Body {
         val parts = ArrayList<String>()
         parts += if (robot.isReady) "Il tuo corpo è collegato" else "Il tuo corpo NON è collegato (non puoi muoverti)"
         robot.battery?.let { parts += "batteria del corpo $it%" + if (robot.charging) " (in carica)" else "" }
-        val known = try { maps.summary() } catch (_: Exception) { "" } +
+        val present = if (presentName.isNotEmpty() && SystemClock.elapsedRealtime() - presentAt < 10 * 60_000L) " Davanti a te c'è $presentName." else ""
+        val mem = memory.summary().let { if (it.isNotEmpty()) " $it" else "" }
+        val known = present + mem + try { " " + maps.summary() } catch (_: Exception) { "" } +
             (activeMap()?.let { " Adesso sai dove ti trovi nella stanza «${it.name}»: puoi andare vicino alle sue cose col tool vai_vicino." } ?: "")
         return parts.joinToString(", ") + "." + if (known.isNotEmpty()) " $known" else ""
     }

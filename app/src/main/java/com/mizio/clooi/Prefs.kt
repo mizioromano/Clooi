@@ -72,6 +72,11 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("showHeard", false)
         set(v) = sp.edit().putBoolean("showHeard", v).apply()
 
+    /** Si accorge dei visi, li segue con lo sguardo e saluta chi arriva. */
+    var faceWatch: Boolean
+        get() = sp.getBoolean("faceWatch", true)
+        set(v) = sp.edit().putBoolean("faceWatch", v).apply()
+
     /** Ogni tanto si guarda intorno o si muove da solo. */
     var idleMoves: Boolean
         get() = sp.getBoolean("idleMoves", true)

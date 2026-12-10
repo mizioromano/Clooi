@@ -14,7 +14,9 @@ data class Reply(
     val deg: Double? = null,
     val source: String = "",
     /** Cosa della mappa da raggiungere ("finestra", "porta"…). */
-    val goTo: String? = null
+    val goTo: String? = null,
+    /** Cosa da ricordare per sempre. */
+    val remember: String? = null
 )
 
 /** Azioni che il cervello può fare sul corpo mentre ragiona (usate da Claude con i "tool"). */
@@ -23,6 +25,8 @@ interface Body {
     fun expression(e: Expression)
     /** Va vicino a una cosa della mappa; false se non la conosce. */
     fun goTo(target: String): Boolean
+    /** Salva un ricordo permanente. */
+    fun remember(fact: String)
     suspend fun photo(): String?
     fun statusLine(): String
 }

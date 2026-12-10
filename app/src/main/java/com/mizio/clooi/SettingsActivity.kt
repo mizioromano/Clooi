@@ -99,6 +99,7 @@ class SettingsActivity : ComponentActivity() {
         slider("Sensibilità al nome (1 bassa · 3 alta)", 1, 3, prefs.wakeSensitivity, { "$it" }) { prefs.wakeSensitivity = it }
         switch("Mostra in basso cosa sente l'orecchio (per le prove)", prefs.showHeard) { prefs.showHeard = it }
         switch("Ascolto continuo (dopo aver risposto riascolta da solo)", prefs.continuousListening) { prefs.continuousListening = it }
+        switch("Si accorge delle persone, le segue con lo sguardo e saluta chi arriva", prefs.faceWatch) { prefs.faceWatch = it }
         switch("Movimenti spontanei quando nessuno gli parla", prefs.idleMoves) { prefs.idleMoves = it }
         switch("Freno ostacoli davanti (spegnilo se si ferma senza motivo; i sensori anti-caduta restano attivi)", prefs.frontBrake) { prefs.frontBrake = it }
         switch("Inverti destra e sinistra", prefs.invertTurn) { prefs.invertTurn = it }

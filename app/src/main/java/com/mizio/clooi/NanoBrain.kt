@@ -72,13 +72,14 @@ class NanoBrain(private val prefs: Prefs) {
             appendLine("Adesso è ${Brain.now()}. ${body.statusLine()}")
             appendLine()
             appendLine("Rispondi SOLO con un oggetto JSON su una riga, così:")
-            appendLine("""{"testo":"cosa dici","faccia":"felice","gesto":"","secondi":0,"cm":0,"gradi":0,"vai_a":"","serve_claude":false}""")
+            appendLine("""{"testo":"cosa dici","faccia":"felice","gesto":"","secondi":0,"cm":0,"gradi":0,"vai_a":"","ricorda":"","serve_claude":false}""")
             appendLine("faccia: una tra ${Expression.keys.joinToString(", ")}.")
             appendLine("gesto: vuoto oppure uno tra ${Gesture.keys.joinToString(", ")}. Usa un gesto quando ti chiedono di muoverti o quando è divertente.")
             appendLine("secondi: quanto dura il movimento per avanti, indietro, gira_a_sinistra, gira_a_destra, giro_completo, esplora (es. \"vai avanti per 5 secondi\" = 5, \"esplora\" = 120); 0 = durata normale. Massimo 60, esplora fino a 600.")
             appendLine("Quando ti chiedono solo di muoverti (girare, andare avanti, ballare...) metti testo vuoto: il robot fa un bip di conferma, non serve dire niente.")
             appendLine("cm: distanza per avanti/indietro se la chiedono (es. \"vai avanti di un metro\" = 100). gradi: angolo per gira_a_destra/gira_a_sinistra/giro_completo (es. \"gira a destra di 45 gradi\" = 45). 0 se non detti.")
             appendLine("vai_a: se ti chiedono di andare vicino a una cosa della stanza mappata (es. \"vai vicino alla finestra\" = \"finestra\"), altrimenti vuoto.")
+            appendLine("ricorda: se l'utente ti dice qualcosa di importante su di sé o ti chiede di ricordare, scrivi qui il fatto in breve (es. \"a Mizio piace il caffè\"), altrimenti vuoto.")
             appendLine("Traduci i comandi in movimenti veri: annuisci = gesto si; girati / guarda alle tue spalle = gira_a_destra con gradi 180; vieni qui = avanti cm 30.")
             appendLine("Se ti chiedono di fare la mappa della stanza, usa il gesto mappa_stanza (testo vuoto).")
             appendLine("Se ti chiedono di ballare la musica che c'è, a tempo o a ritmo, usa il gesto balla_a_tempo (testo vuoto).")
@@ -103,7 +104,7 @@ class NanoBrain(private val prefs: Prefs) {
                     val text = j.optString("testo")
                     val needs = j.optBoolean("serve_claude", false)
                     return Result(
-                        Reply(text, Expression.from(j.optString("faccia")), Gesture.from(j.optString("gesto")), j.optDouble("secondi", 0.0).takeIf { it > 0 }, j.optDouble("cm", 0.0).takeIf { it > 0 }, j.optDouble("gradi", 0.0).takeIf { it > 0 }, source, j.optString("vai_a").trim().ifEmpty { null }),
+                        Reply(text, Expression.from(j.optString("faccia")), Gesture.from(j.optString("gesto")), j.optDouble("secondi", 0.0).takeIf { it > 0 }, j.optDouble("cm", 0.0).takeIf { it > 0 }, j.optDouble("gradi", 0.0).takeIf { it > 0 }, source, j.optString("vai_a").trim().ifEmpty { null }, j.optString("ricorda").trim().ifEmpty { null }),
                         needs || (text.isBlank() && Gesture.from(j.optString("gesto")) == null && j.optString("vai_a").isBlank())
                     )
                 } catch (_: Exception) {}

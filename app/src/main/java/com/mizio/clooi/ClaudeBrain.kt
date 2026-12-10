@@ -44,6 +44,12 @@ class ClaudeBrain(private val prefs: Prefs) {
                 .put("properties", JSONObject().put("cosa", JSONObject().put("type", "string")))
                 .put("required", JSONArray().put("cosa"))))
         .put(JSONObject()
+            .put("name", "ricorda")
+            .put("description", "Salva un ricordo permanente (cose importanti sull'utente, sulla casa, richieste di ricordare). Scrivilo in breve in terza persona.")
+            .put("input_schema", JSONObject().put("type", "object")
+                .put("properties", JSONObject().put("fatto", JSONObject().put("type", "string")))
+                .put("required", JSONArray().put("fatto"))))
+        .put(JSONObject()
             .put("name", "guarda")
             .put("description", "Scatta una foto con la fotocamera frontale (vedi la persona davanti a te e cosa c'è intorno). Usala quando ti chiedono cosa vedi o serve guardare.")
             .put("input_schema", JSONObject().put("type", "object").put("properties", JSONObject())))
@@ -89,6 +95,11 @@ class ClaudeBrain(private val prefs: Prefs) {
                                 val target = input.optString("cosa")
                                 val ok = withContext(Dispatchers.Main) { body.goTo(target) }
                                 if (ok) "sto andando (o ho spiegato perché non posso)" else "non conosco \"$target\" nella mappa"
+                            }
+                            "ricorda" -> {
+                                val f = input.optString("fatto")
+                                withContext(Dispatchers.Main) { body.remember(f) }
+                                "ricordato"
                             }
                             "guarda" -> {
                                 val img = withContext(Dispatchers.Main) { body.photo() }
