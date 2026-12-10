@@ -875,7 +875,30 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
      * Una meta è "nella stanza" se, vista dalla prima fermata, sta prima della parete (con 30 cm di margine).
      * Così il robot non passa dalle porte: oltre una porta la meta sta "dietro" la parete vista all'inizio.
      */
-    private class Room(val ox: Double, val oy: Double, val prof: DoubleArray, var stops: Int = 1)
+    private class Room(val ox: Double, val oy: Double, val prof: DoubleArray, var stops: Int = 1) {
+        /** true se ha visto ostacoli in mezzo (letto, tavolo, sedie): allora può fare più fermate per girarci intorno. */
+        var obstacles = false
+        val limit get() = if (obstacles) ROOM_STOPS + 2 else ROOM_STOPS
+    }
+
+    /**
+     * Ostacoli in mezzo alla stanza: nel giro, un tratto di 20–120° molto più vicino di quello che c'è ai due lati,
+     * con un salto netto su entrambi i bordi (almeno 50 cm e 1,4 volte). Un mobile contro il muro o un muro visto
+     * di sbieco danno un salto da un lato solo, quindi non contano.
+     */
+    private fun middleObstacles(r: DoubleArray): Int {
+        fun up(a: Double, b: Double) = b - a > 0.5 && b / a > 1.4      // da a (vicino) a b (lontano)
+        var found = 0
+        for (k in 0 until 36) {
+            if (!up(r[k], r[(k + 35) % 36])) continue                    // bordo sinistro: prima di k è lontano
+            for (len in 2..12) {
+                val e = (k + len - 1) % 36
+                if (up(r[e], r[(e + 1) % 36])) { found++; break }        // bordo destro: dopo e è lontano
+                if (up(r[(e + 1) % 36], r[e])) break                     // il tratto si interrompe
+            }
+        }
+        return found
+    }
 
     /** Distanza della meta dal centro della stanza meno la distanza della parete in quella direzione (negativo = dentro). */
     private fun wallMargin(room: Room, tx: Double, ty: Double): Double {
@@ -930,15 +953,21 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     stations += doubleArrayOf(px, py, pth, err)
                     // in che stanza sono? se la fermata sta dentro le pareti di una stanza già vista è quella, altrimenti è nuova
                     val inRoom = rooms.firstOrNull { wallMargin(it, px, py) < -0.2 }
-                    if (inRoom == null) { cur = Room(px, py, roomProfile(world, px, py)); rooms += cur!! } else { inRoom.stops++; cur = inRoom }
-                    Trace.log("MAPPA stanza ${rooms.indexOf(cur!!) + 1} di ${rooms.size}, fermate qui ${cur!!.stops}")
+                    val here = roomProfile(world, px, py)
+                    if (inRoom == null) { cur = Room(px, py, here); rooms += cur!! } else { inRoom.stops++; cur = inRoom }
+                    val obs = middleObstacles(here)
+                    if (obs > 0 && !cur!!.obstacles) {
+                        cur!!.obstacles = true
+                        log.appendLine("Fermata $n: vedo $obs ostacoli in mezzo alla stanza, ci faccio fino a ${cur!!.limit} fermate")
+                    }
+                    Trace.log("MAPPA stanza ${rooms.indexOf(cur!!) + 1} di ${rooms.size}, fermate qui ${cur!!.stops}/${cur!!.limit}, ostacoli in mezzo $obs")
                     log.appendLine("Fermata $n: x=${(px * 100).toInt()} y=${(py * 100).toInt()} cm, errore ${"%.1f".format(err)} cm, combaciamento ${"%.0f".format(mm * 100)}%")
                     mapView.showScan(map, emptyList(), stations.map { floatArrayOf(it[0].toFloat(), it[1].toFloat()) })
                     Trace.log("MAPPA fermata $n x=${"%.2f".format(px)} y=${"%.2f".format(py)} th=${"%.1f".format(Math.toDegrees(pth))} err=${"%.1f".format(err)}")
                     if (n == MAX_STATIONS) { log.appendLine("Raggiunto il massimo di $MAX_STATIONS fermate."); break }
                     // dove andare: direzione con spazio libero, la meta più lontana dalle fermate già fatte
-                    // tutta la casa: al massimo 2 fermate per stanza, poi cerca una porta (meta oltre le pareti, fino a 3 m)
-                    val full = rooms.filter { it.stops >= ROOM_STOPS }
+                    // tutta la casa: 2 fermate per stanza (4 se ci sono ostacoli in mezzo), poi cerca una porta (meta oltre le pareti, fino a 3 m)
+                    val full = rooms.filter { it.stops >= it.limit }
                     fun pick(maxGo: Double, leave: Boolean): DoubleArray {
                         var bestB = 0.0; var bestScore = 0.0; var bestGo = 0.0
                         for (k in 0 until 36) {
@@ -954,10 +983,10 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                         }
                         return doubleArrayOf(bestB, bestScore, bestGo)
                     }
-                    var pk = if (!singleRoom && cur!!.stops >= ROOM_STOPS) pick(3.0, leave = true) else doubleArrayOf(0.0, 0.0, 0.0)
+                    var pk = if (!singleRoom && cur!!.stops >= cur!!.limit) pick(3.0, leave = true) else doubleArrayOf(0.0, 0.0, 0.0)
                     if (pk[1] < 0.45) {
-                        if (!singleRoom && cur!!.stops >= ROOM_STOPS) log.appendLine("Fermata $n: non vedo porte libere da qui, faccio un'altra fermata in questa stanza")
-                        pk = if (!singleRoom && cur!!.stops >= ROOM_STOPS + 2) doubleArrayOf(0.0, 0.0, 0.0) else pick(0.9, leave = false)
+                        if (!singleRoom && cur!!.stops >= cur!!.limit) log.appendLine("Fermata $n: non vedo porte libere da qui, faccio un'altra fermata in questa stanza")
+                        pk = if (!singleRoom && cur!!.stops >= cur!!.limit + 2) doubleArrayOf(0.0, 0.0, 0.0) else pick(0.9, leave = false)
                     }
                     val bestB = pk[0]; val bestScore = pk[1]; val bestGo = pk[2]
                     if (bestScore < 0.45) { log.appendLine(if (singleRoom) "Nessun posto nuovo in questa stanza: finito." else "Nessun posto nuovo raggiungibile: finito."); break }
