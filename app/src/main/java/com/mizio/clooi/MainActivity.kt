@@ -112,7 +112,7 @@ class MainActivity : ComponentActivity(), Body {
         }
         wake.onAudio = { b, n -> if (prefs.soundReactions) sound.feed(b, n) }
         wake.onWake = {
-            try { tone.startTone(android.media.ToneGenerator.TONE_PROP_ACK, 150) } catch (_: Exception) {}
+            try { tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 90) } catch (_: Exception) {}
             listen()
         }
         brain = Brain(prefs, nano, GeminiCloudBrain(prefs), ClaudeBrain(prefs))

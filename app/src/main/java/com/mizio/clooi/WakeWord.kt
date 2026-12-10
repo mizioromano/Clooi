@@ -54,6 +54,7 @@ class WakeWord(private val ctx: Context, private val prefs: Prefs) {
     }
 
     private var loadedVersion = -1
+    @Volatile private var firing = false
 
     /**
      * Se c'è un addestramento, il riconoscitore ascolta SOLO le varianti imparate dalla tua voce
@@ -151,10 +152,15 @@ class WakeWord(private val ctx: Context, private val prefs: Prefs) {
         if (text.isBlank()) return
         if (wasFinal) lastHeard = text
         if (matches(text)) {
+            // una sola attivazione: smette subito di ascoltare (prima arrivava due volte → doppio bip)
+            if (firing) return
+            firing = true
+            active = false
             synchronized(lock) { recognizer?.reset() }
             lastHeard = "«$text» ✓"
             main.post {
                 pause()
+                firing = false
                 onWake?.invoke()
             }
         }
