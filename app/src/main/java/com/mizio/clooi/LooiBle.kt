@@ -628,6 +628,9 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         localizedMapId = mapId
     }
 
+    /** Imposta la direzione nel sistema della mappa (dopo essersi orientato da solo). */
+    fun setMapHeading(v: Double) { heading = v }
+
     fun forgetPose() {
         localizedMapId = null
         keepGyro = false

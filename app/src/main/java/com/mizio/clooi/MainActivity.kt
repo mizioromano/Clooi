@@ -265,6 +265,7 @@ class MainActivity : ComponentActivity(), Body {
         if (memoryCommand(lower, text)) return
         if (correction(lower)) return
         if (localizeCommand(lower)) return
+        if (orientCommand(lower)) return
         if (goToCommand(lower)) return
         if (directMove(lower)) return
         if (lower.contains("dimentica") && lower.contains("conversazione")) {
@@ -358,6 +359,33 @@ class MainActivity : ComponentActivity(), Body {
     /** La mappa in cui il robot sa dove si trova. */
     private fun activeMap(): RoomMap? = robot.localizedMapId?.let { id -> maps.all().firstOrNull { it.id == id } }
 
+    /** Si orienta da solo nella mappa: si guarda intorno, misura col laser e confronta con la mappa. */
+    private suspend fun relocalize(quiet: Boolean): Boolean {
+        if (!robot.isReady || !brain.canSee || maps.all().isEmpty()) return false
+        face.expression = Expression.THINKING
+        if (!quiet) say("Mi guardo intorno per capire dove sono…", Expression.THINKING)
+        kotlinx.coroutines.delay(if (quiet) 300 else 2500)
+        val res = try {
+            Localizer(robot, maps, { eyes.grabFrame(back = true) }, { eyes.focusDistanceCm() },
+                { imgs, p -> brain.askImagesJson(imgs, p) }) { s -> caption.text = s }.run()
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+        caption.text = ""
+        if (res == null) return false
+        memory.event("mi sono orientato in ${res.map.name}")
+        if (!quiet) say("Sono in ${res.map.name}" + (if (res.nearest.isNotEmpty()) ", vicino a ${res.nearest}." else "."), Expression.HAPPY)
+        return true
+    }
+
+    private fun orientCommand(t: String): Boolean {
+        if (!Regex("\\b(orientati|dove sei|dove ti trovi|localizzati|capisci dove sei|trova dove sei|ritrovati)\\b").containsMatchIn(t)) return false
+        if (maps.all().isEmpty()) { say("Non ho ancora nessuna mappa. Dimmi «mappa la stanza».", Expression.CONFUSED); return true }
+        navJob?.cancel()
+        navJob = lifecycleScope.launch {
+            if (!relocalize(quiet = false)) say("Non riesco a capire dove sono: da qui non riconosco abbastanza cose della mappa.", Expression.CONFUSED)
+        }
+        return true
+    }
+
     /** "Sei alla partenza (della cucina)": da qui riprende a sapere dove si trova. */
     private fun localizeCommand(t: String): Boolean {
         if (!t.contains("partenza") || Regex("\\b(vai|torna|portati|raggiungi)\\b").containsMatchIn(t)) return false
@@ -389,26 +417,30 @@ class MainActivity : ComponentActivity(), Body {
         fun matches(o: MapObject) = t.contains(o.name) || o.name.contains(t) ||
             words.any { w -> singular(w).any { s -> s == o.type || o.name.split(' ').contains(s) } }
         val isStart = t.contains("partenza") || t.contains("inizio")
-        val active = activeMap()
-        val candidates = (active?.objects ?: all.flatMap { it.objects }).filter { matches(it) }
+        val candidates = all.flatMap { it.objects }.filter { matches(it) }
         if (candidates.isEmpty() && !isStart) return false
-        if (active == null) {
-            val where = all.firstOrNull { m -> m.objects.any { matches(it) } }?.name ?: all.first().name
-            say("So che è in $where, ma non so dove mi trovo io adesso. Mettimi nel punto dove ho iniziato la mappa, girato come allora, e dimmi «sei alla partenza».", Expression.CONFUSED)
-            return true
-        }
-        val (tx, ty, label) = if (isStart) Triple(0.0, 0.0, "partenza") else {
-            val o = candidates.minBy { kotlin.math.hypot(it.x - robot.poseX, it.y - robot.poseY) }
-            Triple(o.x, o.y, o.name)
-        }
         navJob?.cancel()
         ack()
         navJob = lifecycleScope.launch {
+            // se non sa dove si trova, si orienta da solo guardandosi intorno
+            if (activeMap() == null) {
+                if (!relocalize(quiet = true)) {
+                    say("Non riesco a capire dove mi trovo: non riconosco abbastanza cose della mappa da qui.", Expression.CONFUSED)
+                    return@launch
+                }
+            }
+            val map = activeMap() ?: return@launch
+            val cands = map.objects.filter { matches(it) }
+            if (cands.isEmpty() && !isStart) { say("Sono in ${map.name}, ma qui non c'è $t.", Expression.CONFUSED); return@launch }
+            val (tx, ty, label) = if (isStart) Triple(0.0, 0.0, "partenza") else {
+                val o = cands.minBy { kotlin.math.hypot(it.x - robot.poseX, it.y - robot.poseY) }
+                Triple(o.x, o.y, o.name)
+            }
             face.expression = Expression.THINKING
             val ok = Navigator(robot) { s -> caption.text = s }.goTo(tx, ty, if (isStart) 10.0 else 45.0)
             caption.text = ""
             if (ok) { face.expression = Expression.HAPPY; say("Eccomi vicino a $label!", Expression.HAPPY) }
-            else if (robot.localizedMapId == null) say("Mi hanno sollevato, non so più dove sono.", Expression.CONFUSED)
+            else if (robot.localizedMapId == null) say("Mi hanno sollevato: dimmi di nuovo dove andare e mi riorienterò.", Expression.CONFUSED)
             else say("Non riesco ad arrivare a $label, c'è qualcosa in mezzo.", Expression.SAD)
         }
         return true
@@ -752,7 +784,8 @@ class MainActivity : ComponentActivity(), Body {
         val present = if (presentName.isNotEmpty() && SystemClock.elapsedRealtime() - presentAt < 10 * 60_000L) " Davanti a te c'è $presentName." else ""
         val mem = memory.summary().let { if (it.isNotEmpty()) " $it" else "" }
         val known = present + mem + try { " " + maps.summary() } catch (_: Exception) { "" } +
-            (activeMap()?.let { " Adesso sai dove ti trovi nella stanza «${it.name}»: puoi andare vicino alle sue cose col tool vai_vicino." } ?: "")
+            (activeMap()?.let { " Adesso sai dove ti trovi nella stanza «${it.name}»." } ?: "") +
+            (if (maps.all().isNotEmpty()) " Puoi andare vicino alle cose delle stanze mappate col tool vai_vicino: se non sai dove sei, ti orienti da solo guardandoti intorno." else "")
         return parts.joinToString(", ") + "." + if (known.isNotEmpty()) " $known" else ""
     }
 
