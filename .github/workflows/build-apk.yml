@@ -42,6 +42,7 @@ jobs:
       - name: Rinomina
         run: cp app/build/outputs/apk/release/app-release.apk Clooi.apk
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: Clooi-apk
           path: Clooi.apk
