@@ -60,6 +60,21 @@ class MainActivity : ComponentActivity(), Body {
     /** Quando Clooi ha chiesto aiuto e aspetta che lo riposizioni. */
     private var helpWait: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
 
+    /** Fa una domanda a voce e aspetta la risposta (senza interrompere la mappatura). null se non risponde. */
+    private suspend fun askAndListen(question: String, timeoutMs: Long = 25_000): String? {
+        say(question, Expression.LISTENING)
+        while (voice.speaking) kotlinx.coroutines.delay(100)
+        wake.pause(); listenPending = true
+        kotlinx.coroutines.delay(300)
+        val d = kotlinx.coroutines.CompletableDeferred<String?>()
+        listenPending = false
+        ears.listen({ face.expression = Expression.LISTENING; caption.text = question }, { t -> d.complete(t) }, { d.complete(null) })
+        val r = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { d.await() }
+        ears.cancel()
+        face.expression = Expression.NEUTRAL
+        return r?.trim()?.ifEmpty { null }
+    }
+
     private fun ownerName() = memory.people.firstOrNull()?.name ?: "Maurizio"
 
     /** Chiede aiuto e aspetta «fatto» (o un tocco sulla testa) fino a 5 minuti; «salta» = lascia perdere. */
@@ -511,7 +526,7 @@ class MainActivity : ComponentActivity(), Body {
                 if (destRoom.houseId == null || destRoom.houseId != house) {
                     say("${destRoom.name} è in un'altra mappa: non so come arrivarci da qui.", Expression.CONFUSED); return@launch
                 }
-                val ex = HouseExplorer(robot, maps, { newMapper() }, { newLocalizer() }, { eyes.focusDistanceCm() }, { eyes.grabFrame(back = true) }, { img, p -> brain.askImageJson(img, p) }, { s -> caption.text = s }, { }, { m -> askHelp(m) }, { imgs, p -> brain.askImagesJson(imgs, p) })
+                val ex = HouseExplorer(robot, maps, { newMapper() }, { newLocalizer() }, { eyes.focusDistanceCm() }, { eyes.grabFrame(back = true) }, { img, p -> brain.askImageJson(img, p) }, { s -> caption.text = s }, { }, { m -> askHelp(m) }, { imgs, p -> brain.askImagesJson(imgs, p) }, { q -> askAndListen(q) })
                 if (!ex.travel(here.id, destRoom.id)) { say("Non riesco ad arrivare in ${destRoom.name}.", Expression.SAD); return@launch }
             }
             val ok = Navigator(robot, { s -> caption.text = s }, { eyes.focusDistanceCm() }).goTo(tx, ty, stopAt)
@@ -636,7 +651,7 @@ class MainActivity : ComponentActivity(), Body {
             say("Ok, mappo tutta la casa! Mettimi al centro della prima stanza e lasciate le porte aperte. Per fermarmi chiamami.", Expression.HAPPY)
             kotlinx.coroutines.delay(4500)
             face.expression = Expression.THINKING
-            val ex = HouseExplorer(robot, maps, { newMapper() }, { newLocalizer() }, { eyes.focusDistanceCm() }, { eyes.grabFrame(back = true) }, { img, p -> brain.askImageJson(img, p) }, { s -> caption.text = s }, { s -> if (!voice.speaking) voice.speak(s) }, { m -> askHelp(m) }, { imgs, p -> brain.askImagesJson(imgs, p) })
+            val ex = HouseExplorer(robot, maps, { newMapper() }, { newLocalizer() }, { eyes.focusDistanceCm() }, { eyes.grabFrame(back = true) }, { img, p -> brain.askImageJson(img, p) }, { s -> caption.text = s }, { s -> if (!voice.speaking) voice.speak(s) }, { m -> askHelp(m) }, { imgs, p -> brain.askImagesJson(imgs, p) }, { q -> askAndListen(q) })
             val rooms = try { ex.run() } catch (e: kotlinx.coroutines.CancellationException) { robot.stop(); throw e } catch (_: Exception) { ex.rooms }
             caption.text = ""
             if (rooms.isEmpty()) { say("Non sono riuscito a mappare niente.", Expression.SAD); return@launch }

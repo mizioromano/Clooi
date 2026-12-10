@@ -30,8 +30,20 @@ class HouseExplorer(
     /** Chiede aiuto a voce e aspetta che tu lo riposizioni. true = posso continuare, false = lascia perdere. */
     private val askHelp: suspend (String) -> Boolean = { false },
     /** 4 foto (retrocamera) in un'unica richiesta all'IA: risposta JSON. */
-    private val visionMany: suspend (imgs: List<Pair<String, String>>, prompt: String) -> String = { _, _ -> "" }
+    private val visionMany: suspend (imgs: List<Pair<String, String>>, prompt: String) -> String = { _, _ -> "" },
+    /** Chiede a voce "che stanza è?" e restituisce il nome detto (null se nessuno risponde). */
+    private val askRoom: suspend (question: String) -> String? = { null }
 ) {
+    private fun normRoom(s: String) = s.lowercase().trim()
+        .replace(Regex("^(la|il|lo|l'|i|le|gli|una|un|uno|è|e|questa è|questo è|siamo in|sei in|sei nel|sei nella)\\s+"), "")
+        .replace(Regex("[^a-zà-ù0-9 ]"), "").trim()
+
+    /** Stanza già mappata con lo stesso nome (o simile: "camera" ~ "camera da letto"). */
+    private fun sameRoom(name: String): RoomMap? {
+        val n = normRoom(name)
+        if (n.isEmpty()) return null
+        return rooms.firstOrNull { val r = normRoom(it.name); r == n || r.startsWith(n) || n.startsWith(r) }
+    }
     private val nav = Navigator(robot, status, distanceAhead)
 
     var rooms = ArrayList<RoomMap>(); private set
@@ -280,7 +292,7 @@ class HouseExplorer(
         var photoN = 0
 
         /** Scansione completa da 4 foto al centro: crea la mappa della stanza. */
-        suspend fun mapRoomHere(sc0: Scan?): RoomMap {
+        suspend fun mapRoomHere(sc0: Scan?, given: String? = null): RoomMap {
             val sc = sc0 ?: scan4("Stanza ${rooms.size + 1}")
             val m = RoomMap("stanza-" + System.currentTimeMillis(), "Stanza", System.currentTimeMillis())
             m.houseId = houseId
@@ -296,7 +308,7 @@ class HouseExplorer(
             sc.shots.forEachIndexed { i, s -> val r = Math.toRadians(s.camHeading)
                 m.obstacles += Station(robot.poseX + sc.free[i] * cos(r), robot.poseY + sc.free[i] * sin(r)) }
             val type = sc.json?.optString("stanza")?.trim()?.lowercase().orEmpty()
-            val base = type.replaceFirstChar { it.uppercase() }.ifEmpty { "Stanza" }
+            val base = (given?.takeIf { it.isNotBlank() } ?: type).replaceFirstChar { it.uppercase() }.ifEmpty { "Stanza" }
             var name = base; var n = 2
             while (rooms.any { it.name.equals(name, true) }) { name = "$base $n"; n++ }
             m.name = name
@@ -311,8 +323,8 @@ class HouseExplorer(
             return m
         }
 
-        // 1) prima stanza: è già al centro
-        var current = mapRoomHere(null)
+        // 1) prima stanza: è già al centro; il nome lo chiede a te
+        var current = mapRoomHere(null, askRoom("Che stanza è questa?")?.let { normRoom(it) })
 
         while (true) {
             if (SystemClock.elapsedRealtime() - t0 > maxMinutes * 60_000L) { reason = "tempo"; break }
@@ -353,20 +365,25 @@ class HouseExplorer(
             } else oneMeterMore()
             doorsCrossed++
 
-            // 2) nuova stanza: 4 foto veloci per centrarsi (e per capire se la conosce già)
+            // 2) nuova stanza: te lo chiede ("che stanza è?"); se non rispondi prova a capirlo da solo
             val prev = current
-            val quick = scan4("Nuova stanza")
-            val known = recognize(quick, rooms)
+            val answer = askRoom("Che stanza è questa?")?.let { normRoom(it) }?.takeIf { it.isNotEmpty() }
+            val byName = answer?.let { sameRoom(it) }
+            val quick = scan4(answer?.replaceFirstChar { it.uppercase() } ?: "Nuova stanza")
+            val known = byName?.let { r -> recognize(quick, listOf(r)) ?: Localizer.Result(r, robot.poseX, robot.poseY, 0.0, 0, "") }
+                ?: if (answer == null) recognize(quick, rooms) else null
             if (known != null) {
-                // già vista: non la rifà, corregge la posizione
-                robot.localize(known.map.id, known.x, known.y)
-                robot.setMapHeading(known.theta + robot.heading)
+                // già mappata: non la rifà; se l'ha riconosciuta dalle foto corregge anche la posizione
+                if (known.score > 0) {
+                    robot.localize(known.map.id, known.x, known.y)
+                    robot.setMapHeading(known.theta + robot.heading)
+                } else robot.localize(known.map.id, robot.poseX, robot.poseY)
                 current = known.map
                 status("Questa la conosco già: ${current.name}")
-                say("Ah, qui sono già stato: è ${current.name}.")
+                say("Ok, ${current.name} l'ho già fatta.")
             } else {
                 goToCenter(quick)
-                current = mapRoomHere(null)
+                current = mapRoomHere(null, answer)
             }
             if (prev.links.none { it.toId == current.id }) { prev.links += Link(next.x, next.y, current.id); store.save(prev) }
             if (current.links.none { it.toId == prev.id }) { current.links += Link(next.x, next.y, prev.id); store.save(current) }
