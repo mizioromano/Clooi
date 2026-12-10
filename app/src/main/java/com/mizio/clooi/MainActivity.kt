@@ -1073,7 +1073,7 @@ class MainActivity : ComponentActivity(), Body {
             face.lookAt(-x, y * 0.6f)
             val now = SystemClock.elapsedRealtime()
             // se è molto di lato, gira un po' il corpo verso di te
-            if (prefs.idleMoves && robot.isReady && !robot.moving && kotlin.math.abs(x) > 0.55f && now - lastFaceTurn > 5000) {
+            if (prefs.idleMoves && !busyWithBody() && robot.isReady && !robot.moving && kotlin.math.abs(x) > 0.55f && now - lastFaceTurn > 5000) {
                 lastFaceTurn = now
                 robot.play(if (x < 0) Gesture.TURN_LEFT else Gesture.TURN_RIGHT, null, null, 20.0)
             }
@@ -1250,7 +1250,8 @@ class MainActivity : ComponentActivity(), Body {
         override fun run() {
             val idleFor = SystemClock.elapsedRealtime() - lastActivity
             val resumed = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
-            if (resumed && !sleeping && SystemClock.elapsedRealtime() > focusUntil && prefs.idleMoves && robot.isReady && !voice.speaking && !ears.listening && !robot.exploring && idleFor > 60_000) {
+            // mai durante mappa, navigazione, calibrazione o attesa d'aiuto: alzava la testa e interrompeva i giri
+            if (resumed && !busyWithBody() && scoutJob?.isActive != true && !dancer.running && !sleeping && SystemClock.elapsedRealtime() > focusUntil && prefs.idleMoves && robot.isReady && !voice.speaking && !ears.listening && !robot.exploring && idleFor > 60_000) {
                 when (Random.nextInt(6)) {
                     0, 1 -> robot.play(Gesture.LOOK_AROUND)
                     2 -> robot.play(Gesture.LOOK_UP)
