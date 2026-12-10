@@ -38,6 +38,8 @@ class RemoteActivity : ComponentActivity() {
         prefs = Prefs(this)
         robot = LooiBle.get(this)
         robot.stop()
+        // accende i sensori del telefono per leggere l'inclinazione in diretta
+        if (robot.localizedMapId == null) robot.startHeading()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -100,6 +102,10 @@ class RemoteActivity : ComponentActivity() {
                 override fun onStopTrackingTouch(sb: SeekBar?) {}
             })
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val presets = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (v in listOf(0, 135, 255)) presets.addView(btn("Testa $v") { robot.setHead(v); Trace.log("TELECOMANDO testa=$v"); showHead(v) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        right.addView(presets)
         right.addView(btn("Usa come «testa dritta»") {
             // salva la posizione attuale del cursore come centro
             val v = headLabel.text.toString().substringAfter("Testa: ").substringBefore("\n").toIntOrNull()
@@ -134,6 +140,7 @@ class RemoteActivity : ComponentActivity() {
         super.onDestroy()
         main.removeCallbacksAndMessages(null)
         robot.stop()
+        if (robot.localizedMapId == null) robot.stopHeading()
     }
 
     /** Converte la posizione del joystick in velocità e sterzo. */
@@ -170,6 +177,7 @@ class RemoteActivity : ComponentActivity() {
                 appendLine("Ostacolo dav.: $front${if (robot.frontBlockedNow) "  → BLOCCA L'AVANTI" else ""}")
                 appendLine("Ultimo sens. : ${robot.lastSensor}")
                 appendLine("Giroscopio   : ${if (robot.hasGyro) "attivo" else "spento"} · ultimo giro misurato ${robot.lastTurnMeasured?.let { "%.0f°".format(it) } ?: "—"} · scivola ${"%.0f".format(prefs.turnOvershoot)}°")
+                appendLine("Inclinazione : ${"%.2f".format(robot.screenTilt)}  (0 = telefono dritto, + = schermo verso l'alto)")
                 appendLine("Calibrazione : ${"%.0f".format(prefs.cmPerSec)} cm/s a vel. ${prefs.calibSpeed} · ${"%.0f".format(prefs.degPerSec)}°/s")
             }
             main.postDelayed(this, 200)

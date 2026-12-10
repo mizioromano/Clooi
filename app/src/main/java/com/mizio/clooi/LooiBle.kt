@@ -529,7 +529,10 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
     }
 
     /** 0 = testa in su, 255 = in giù. */
-    fun setHead(v: Int) = write("fed1", byteArrayOf(max(0, min(255, v)).toByte()), withResponse = false)
+    fun setHead(v: Int) {
+        Trace.log("TESTA → $v")
+        write("fed1", byteArrayOf(max(0, min(255, v)).toByte()), withResponse = true)
+    }
 
     fun setLight(level: Int) = write("fed2", byteArrayOf(max(0, min(255, level)).toByte()))
 
