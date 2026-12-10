@@ -77,7 +77,12 @@ class Voice(private val ctx: Context, private val prefs: Prefs) {
         tts?.shutdown()
     }
 
+    /** Quando ha finito di parlare l'ultima volta (per non sentire l'eco della propria voce). */
+    @Volatile var lastSpokeEnd = 0L
+        private set
+
     private fun finish() {
+        lastSpokeEnd = android.os.SystemClock.elapsedRealtime()
         val cb = pendingDone
         pendingDone = null
         cb?.invoke()

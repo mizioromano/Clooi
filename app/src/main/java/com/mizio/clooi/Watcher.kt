@@ -81,6 +81,12 @@ class Watcher(
     private var handSeenAt = 0L
     private var pendingGesture = ""
     private val handFired = HashMap<String, Long>()
+    // ---- per la diagnostica ("Mostra cosa sente e vede")
+    @Volatile private var dbgFaces = 0
+    @Volatile private var dbgHand = "—"
+    @Volatile private var dbgFrames = 0
+    val debug: String get() = "👁 visi $dbgFaces · ✋ " + (if (hands == null) "modello mani mancante" else dbgHand) + " · fotogrammi $dbgFrames"
+
     /** Gioco in corso: guarda la mano più spesso. */
     @Volatile var eager = false
 
@@ -119,8 +125,10 @@ class Watcher(
                 val img = try { frontFrame() } catch (_: Exception) { null } ?: continue
                 val bytes = Base64.decode(img, Base64.NO_WRAP)
                 val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: continue
+                dbgFrames++
                 checkHands(bmp)
                 val faces = detect(bmp)
+                dbgFaces = faces?.size ?: 0
                 if (faces == null || faces.isEmpty()) { onNoFace?.invoke(); continue }
                 val now = SystemClock.elapsedRealtime()
                 val wasAbsent = lastFaceAt == 0L || now - lastFaceAt > absentMs
@@ -164,11 +172,13 @@ class Watcher(
     private fun checkHands(bmp: Bitmap) {
         val h = hands ?: return
         val res = try { h.recognize(BitmapImageBuilder(bmp).build()) } catch (_: Exception) { return }
-        val g = res.gestures().firstOrNull()?.firstOrNull() ?: return
+        val g = res.gestures().firstOrNull()?.firstOrNull()
+        if (g == null) { dbgHand = "nessuna mano"; return }
+        dbgHand = "${g.categoryName()} ${(g.score() * 100).toInt()}%"
         val lm = res.landmarks().firstOrNull()?.firstOrNull()
         val now = SystemClock.elapsedRealtime()
         handSeenAt = now
-        if (g.score() < 0.55f) return
+        if (g.score() < 0.45f) return
         val name = when (g.categoryName()) {
             "Open_Palm" -> "palmo"; "Closed_Fist" -> "pugno"; "Thumb_Up" -> "pollice_su"; "Thumb_Down" -> "pollice_giu"
             "Victory" -> "vittoria"; "Pointing_Up" -> "indice_su"; "ILoveYou" -> "ti_amo"; else -> return
@@ -187,8 +197,8 @@ class Watcher(
             }
             if (turns >= 2) { palmXs.clear(); fire("saluto", now); return }
         }
-        // gli altri gesti devono restare uguali per 2 letture di fila
-        if (name == pendingGesture) fire(name, now) else pendingGesture = name
+        // gesti molto chiari valgono subito, gli altri devono ripetersi 2 volte di fila
+        if (g.score() >= 0.7f || name == pendingGesture) fire(name, now) else pendingGesture = name
     }
 
     private fun fire(name: String, now: Long) {

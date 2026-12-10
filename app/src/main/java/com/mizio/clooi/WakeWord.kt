@@ -60,7 +60,7 @@ class WakeWord(private val ctx: Context, private val prefs: Prefs) {
      * (più "[unk]" per tutto il resto): così le riconosce molto più spesso.
      */
     private fun makeRecognizer(m: Model): Recognizer {
-        val learned = prefs.wakeVariants
+        val learned = usable(prefs.wakeVariants)
         if (learned.isNotEmpty()) {
             val g = org.json.JSONArray()
             learned.forEach { g.put(it) }
@@ -172,8 +172,8 @@ class WakeWord(private val ctx: Context, private val prefs: Prefs) {
         val sens = prefs.wakeSensitivity
         // varianti imparate con l'addestramento (anche di più parole)
         val joined = text.lowercase().replace("[unk]", "").replace(Regex("[^a-zà-ù ]"), "").replace(Regex("\\s+"), " ").trim()
-        if (prefs.wakeVariants.any { v -> v.isNotBlank() && (joined == v || joined.contains(v)) }) return true
-        return candidates.any { w ->
+        if (usable(prefs.wakeVariants).any { v -> joined == v || Regex("(^| )" + Regex.escape(v) + "( |$)").containsMatchIn(joined) }) return true
+        return candidates.filter { it !in COMMON }.any { w ->
             w == name || CLOOI_LIKE.matches(w) ||
                 (sens >= 2 && (w in SIMILAR || (w.length in 3..7 && distance(w, name) <= 1))) ||
                 (sens >= 3 && w.length in 4..7 && (distance(w, name) <= 2 || distance(w, "cloe") <= 1))
@@ -200,5 +200,11 @@ class WakeWord(private val ctx: Context, private val prefs: Prefs) {
         private val SIMILAR = setOf("cloe", "clio", "clooi", "cloi", "clui", "chloe", "kloi", "cloy", "glooi", "cluj",
             "clou", "clu", "croi", "loi", "cloud", "clown", "kuloi", "coloi", "chiloi", "clor", "glu")
         private val CLOOI_LIKE = Regex("^(c|k|ch|g)(l|r)(o|u|oo|ou)+(i|e|y|j)?$")
+
+        /** Parole comuni che non devono mai attivarlo da sole. */
+        val COMMON = setOf("noi", "voi", "lui", "lei", "loro", "poi", "qui", "qua", "così", "cosi", "come", "che", "chi", "non", "con", "per", "una", "uno", "sono", "questo", "questa", "quello", "quella", "anche", "più", "piu", "della", "delle", "degli", "dello", "dei", "del", "nel", "nella", "sul", "sulla", "dal", "dalla", "alla", "allo", "agli", "alle", "tre", "sei", "due", "ciao", "cosa", "dove", "quando", "perché", "perche", "ora", "oggi", "bene", "male", "vero", "fare", "fai", "fa", "dire", "dici", "ok", "okay", "si", "sì", "no", "mai", "già", "gia", "ancora", "molto", "tutto", "tutti", "niente", "nulla", "casa", "luce", "cui", "suo", "sua", "mio", "mia", "tuo", "tua", "ho", "hai", "ha", "abbiamo", "hanno", "era", "erano", "sto", "sta", "stai", "vai", "va", "vado", "dai", "dài", "boh", "eh", "oh", "ah", "mah", "beh", "the", "and", "you")
+
+        /** Varianti imparate, ripulite dalle parole comuni (corregge anche addestramenti vecchi). */
+        fun usable(v: Set<String>) = v.filter { x -> x.isNotBlank() && !x.split(' ').all { it in COMMON } && x.replace(" ", "").length >= 4 }.toSet()
     }
 }

@@ -154,14 +154,15 @@ class TrainWakeActivity : ComponentActivity() {
             val heard = ArrayList<String>()
             withContext(Dispatchers.Default) { samples.forEach { heard += recognize(m, it, gain, null) } }
             log.append("Ho sentito: ${heard.joinToString(" | ") { it.ifEmpty { "(niente)" } }}\n")
-            val variants = LinkedHashSet<String>()
+            // tieni solo ciò che è uscito almeno 2 volte su 8 (così una parola sentita per caso non entra)
+            val counts = HashMap<String, Int>()
             heard.filter { it.isNotBlank() }.forEach { h ->
-                variants += h                                      // la frase intera
-                h.split(' ').filter { it.length >= 3 }.forEach { variants += it } // e le singole parole lunghe
+                (setOf(h) + h.split(' ').filter { it.length >= 3 }).forEach { counts[it] = (counts[it] ?: 0) + 1 }
             }
-            // evita parole troppo comuni che lo farebbero partire a caso
-            val common = setOf("che", "non", "con", "per", "una", "uno", "sono", "come", "questo", "anche", "poi", "più", "qui", "quello", "della", "delle", "degli")
-            variants.removeAll { it in common }
+            val variants = LinkedHashSet<String>()
+            counts.filter { it.value >= 2 }.keys.forEach { variants += it }
+            // mai parole comuni dell'italiano: lo farebbero partire a caso (es. «noi»)
+            variants.removeAll { v -> v.split(' ').all { it in WakeWord.COMMON } }
             if (heard.count { it.isNotBlank() } < 3 || variants.isEmpty()) {
                 big.text = "Riprova"
                 log.append("\nNon ti ho sentito abbastanza bene: avvicinati al telefono o parla un po' più forte, poi riprova.\n")

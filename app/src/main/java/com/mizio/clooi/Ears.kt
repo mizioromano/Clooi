@@ -14,7 +14,14 @@ class Ears(private val ctx: Context) {
         private set
 
     /** onText riceve la frase capita; onNothing se non ha capito niente o c'è stato silenzio. */
+    private var retried = false
+
     fun listen(onStart: () -> Unit, onText: (String) -> Unit, onNothing: (String) -> Unit) {
+        retried = false
+        start(onStart, onText, onNothing)
+    }
+
+    private fun start(onStart: () -> Unit, onText: (String) -> Unit, onNothing: (String) -> Unit) {
         cancel()
         if (!SpeechRecognizer.isRecognitionAvailable(ctx)) { onNothing("Riconoscimento vocale non disponibile"); return }
         val r = SpeechRecognizer.createSpeechRecognizer(ctx)
@@ -29,6 +36,12 @@ class Ears(private val ctx: Context) {
             override fun onEvent(eventType: Int, params: Bundle?) {}
             override fun onError(error: Int) {
                 listening = false
+                // errori passeggeri (servizio scollegato, occupato): riprova una volta da solo
+                if (!retried && (error == 11 || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT)) {
+                    retried = true
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ start(onStart, onText, onNothing) }, 500)
+                    return
+                }
                 val why = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "silenzio"
                     SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "rete"

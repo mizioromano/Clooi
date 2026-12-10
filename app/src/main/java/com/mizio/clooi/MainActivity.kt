@@ -122,7 +122,7 @@ class MainActivity : ComponentActivity(), Body {
         sound = SoundSense(this)
         sound.onSound = { kind, _ -> onSoundEvent(kind) }
         Brain.talkMode = prefs.talkMode
-        watcher = Watcher(this, lifecycleScope, { eyes.grabFrame(back = false, maxSide = 480) }, { canWatch() },
+        watcher = Watcher(this, lifecycleScope, { eyes.grabFrame(back = false, maxSide = 720) }, { canWatch() },
             { robot.currentSpeed != 0 && robot.currentTurn == 0 })
         setupWatcher()
 
@@ -197,6 +197,7 @@ class MainActivity : ComponentActivity(), Body {
     private val wakeLoop = object : Runnable {
         override fun run() {
             val should = prefs.wakeWordOn && wake.ready && !ears.listening && !voice.speaking && !dancer.running &&
+                SystemClock.elapsedRealtime() - voice.lastSpokeEnd > 900 &&
                 thinkingJob?.isActive != true && !listenPending &&
                 lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
             if (should && !wake.running) { wake.resume(); refreshStatus() }
@@ -228,7 +229,8 @@ class MainActivity : ComponentActivity(), Body {
             else -> ""
         }
         val music = if (bpmText.isNotEmpty()) " · $bpmText" else ""
-        statusView.text = "$robotStatus$bat$ear$music\n$nanoStatus$free · $mode"
+        val senses = if (prefs.showHeard) "\n${watcher.debug}" + (if (!sound.available) " · suoni: modello mancante" else " · 🔊 ${lastSoundHeard.ifEmpty { "—" }}") else ""
+        statusView.text = "$robotStatus$bat$ear$music\n$nanoStatus$free · $mode" + senses
     }
 
     // ================= Conversazione =================
@@ -761,7 +763,10 @@ class MainActivity : ComponentActivity(), Body {
         }
     }
 
+    private var lastSoundHeard = ""
+
     private fun onSoundEvent(kind: String) {
+        lastSoundHeard = kind
         if (vigil && kind in setOf("botto", "campanello", "cane", "pianto")) {
             lifecycleScope.launch { sendVigil("Ho sentito: $kind", eyes.snapshotBase64(back = false)) }
         }
