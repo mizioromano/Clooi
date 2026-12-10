@@ -166,6 +166,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         col.addView(button("▶ Prova 1: quadrato di 1 m e ritorno") { startSquare() })
         col.addView(button("▶ Prova 3: giro panoramico col laser") { startPanorama() })
         col.addView(button("▶ Prova 4: due fermate col laser") { startTwoStations() })
+        col.addView(button("▶ Prova 5: mappa della stanza da solo") { startRoomMap() })
         col.addView(button("■ Ferma") { stopTest("fermata da te") })
         val heads = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         heads.addView(button("Testa ▲") { setHead(head - 15) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -795,6 +796,115 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             tx = mqx - (c2 * mpx - s2 * mpy); ty = mqy - (s2 * mpx + c2 * mpy)
         }
         return doubleArrayOf(tx, ty, th, err * 100, used.toDouble())
+    }
+
+    /** Retromarcia in linea retta finché le ruote (stima a tempo) dicono [cm]; si ferma prima se bloccato. Restituisce i cm a tempo. */
+    private suspend fun driveBack(cm: Double): Double {
+        val odo0 = robot.odometerCm
+        var lastOdo = odo0; var lastAt = SystemClock.elapsedRealtime()
+        while (abs(robot.odometerCm - odo0) < cm) {
+            robot.move(-55, 0, 0.3, raw = true)
+            delay(100)
+            if (abs(robot.odometerCm - lastOdo) > 0.5) { lastOdo = robot.odometerCm; lastAt = SystemClock.elapsedRealtime() }
+            else if (SystemClock.elapsedRealtime() - lastAt > 2500) break      // bordo o ostacolo: si ferma lì
+        }
+        robot.stop()
+        return abs(robot.odometerCm - odo0)
+    }
+
+    /** Spazio libero (m) dalla posizione [x],[y] verso la direzione [b] (gradi), guardando i punti vicini a quella direzione. */
+    private fun freeToward(pts: List<FloatArray>, x: Double, y: Double, b: Double): Double {
+        var best = Double.MAX_VALUE
+        for (p in pts) {
+            val dx = p[0] - x; val dy = p[1] - y
+            val d = hypot(dx, dy)
+            if (d < 0.05 || d > 4.0) continue
+            val a = Math.toDegrees(atan2(-dy, dx))
+            val off = abs(norm(a - b))
+            // il robot è largo circa 12 cm: conta ciò che sta dentro un corridoio di ±12 cm
+            if (off < 60 && d * kotlin.math.sin(Math.toRadians(off)) < 0.12) best = min(best, d * kotlin.math.cos(Math.toRadians(off)))
+        }
+        return if (best == Double.MAX_VALUE) 4.0 else best
+    }
+
+    /**
+     * Prova 5: mappa di una stanza da solo. A ogni fermata fa un giro col laser, si allinea con la mappa già fatta
+     * (ICP), poi va in retromarcia verso il posto libero più lontano da dove è già stato. Si ferma quando non trova
+     * posti nuovi o dopo 8 fermate. La mappa (fermate + punti) viene salvata in laser_map.json.
+     */
+    private fun startRoomMap() {
+        if (job?.isActive == true) return
+        if (!robot.isReady) { say("Il robot non è collegato: torna alla faccia, aspetta che si colleghi e riprova."); return }
+        job = lifecycleScope.launch {
+            val stations = ArrayList<DoubleArray>()        // x, y, correzione angolo (rad), errore ICP (cm)
+            val map = ArrayList<FloatArray>()
+            val log = StringBuilder()
+            try {
+                level()
+                robot.startHeading()
+                var px = 0.0; var py = 0.0; var pth = 0.0
+                for (n in 1..8) {
+                    val (local, mm) = scan360("Fermata $n")
+                    var err = 0.0
+                    if (map.isNotEmpty()) {
+                        val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { icp(map, local, doubleArrayOf(px, py, pth)) }
+                        val jump = hypot(r[0] - px, r[1] - py)
+                        if (r[4] >= 15 && jump < 0.6 && abs(r[2] - pth) < Math.toRadians(15.0)) { px = r[0]; py = r[1]; pth = r[2]; err = r[3] }
+                        else log.appendLine("Fermata $n: allineamento scartato (${r[4].toInt()} punti, salto ${(jump * 100).toInt()} cm): uso le ruote")
+                    }
+                    val c = kotlin.math.cos(pth); val s = kotlin.math.sin(pth)
+                    val world = local.map { p -> floatArrayOf((c * p[0] - s * p[1] + px).toFloat(), (s * p[0] + c * p[1] + py).toFloat()) }
+                    map.addAll(world)
+                    stations += doubleArrayOf(px, py, pth, err)
+                    log.appendLine("Fermata $n: x=${(px * 100).toInt()} y=${(py * 100).toInt()} cm, errore ${"%.1f".format(err)} cm, combaciamento ${"%.0f".format(mm * 100)}%")
+                    mapView.showScan(map, emptyList(), stations.map { floatArrayOf(it[0].toFloat(), it[1].toFloat()) })
+                    Trace.log("MAPPA fermata $n x=${"%.2f".format(px)} y=${"%.2f".format(py)} th=${"%.1f".format(Math.toDegrees(pth))} err=${"%.1f".format(err)}")
+                    if (n == 8) break
+                    // dove andare: direzione con spazio libero, la meta più lontana dalle fermate già fatte
+                    var bestB = 0.0; var bestScore = 0.0; var bestGo = 0.0
+                    for (k in 0 until 36) {
+                        val b = k * 10.0
+                        val free = freeToward(world, px, py, b)
+                        val go = min(free - 0.35, 0.9)
+                        if (go < 0.3) continue
+                        val tx = px + go * kotlin.math.cos(Math.toRadians(b)); val ty = py - go * kotlin.math.sin(Math.toRadians(b))
+                        val novelty = stations.minOf { hypot(it[0] - tx, it[1] - ty) }
+                        if (novelty > bestScore) { bestScore = novelty; bestB = b; bestGo = go }
+                    }
+                    if (bestScore < 0.45) { log.appendLine("Nessun posto nuovo raggiungibile: stanza finita."); break }
+                    // la direzione di marcia (retromarcia) è il muso + 180°, nel sistema del giroscopio corretto da ICP
+                    // (nei punti l'asse y è capovolto, quindi una rotazione pth dei punti è −pth negli angoli)
+                    val heading = robot.heading - Math.toDegrees(pth)
+                    val turn = norm(bestB - 180 - heading)
+                    say("Vado verso un posto nuovo: giro di ${turn.toInt()}° e indietro di ${(bestGo * 100).toInt()} cm…")
+                    if (abs(turn) > 3) { robot.turnDegrees(abs(turn), right = turn < 0); waitTurn() }
+                    val h2 = robot.heading - Math.toDegrees(pth)
+                    val done = driveBack(bestGo * 100) / 100
+                    val dir = Math.toRadians(h2 + 180)
+                    px += done * kotlin.math.cos(dir); py -= done * kotlin.math.sin(dir)
+                }
+                saveLaserMap(stations, map)
+                say("Mappa della stanza finita: ${stations.size} fermate, ${map.size} punti.\n$log\nRosso = pareti e mobili, linea = percorso. Fai una foto dello schermo e premi «Copia i risultati».")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                robot.stop(); if (map.isNotEmpty()) saveLaserMap(stations, map)
+                throw e
+            } catch (e: Exception) {
+                robot.stop()
+                if (map.isNotEmpty()) saveLaserMap(stations, map)
+                say("Mappa interrotta: ${e.message}\n$log")
+            }
+        }
+    }
+
+    private fun saveLaserMap(stations: List<DoubleArray>, pts: List<FloatArray>) {
+        try {
+            val j = org.json.JSONObject()
+            j.put("creata", System.currentTimeMillis())
+            j.put("fermate", org.json.JSONArray().apply { stations.forEach { put(org.json.JSONArray(listOf(it[0], it[1], it[2]))) } })
+            j.put("punti", org.json.JSONArray().apply { pts.forEach { put(org.json.JSONArray(listOf(it[0].toDouble(), it[1].toDouble()))) } })
+            java.io.File(filesDir, "laser_map.json").writeText(j.toString())
+            Trace.log("MAPPA salvata: ${stations.size} fermate, ${pts.size} punti")
+        } catch (e: Exception) { Trace.log("MAPPA non salvata: ${e.message}") }
     }
 
     /** Prova 4: giro alla fermata A, retromarcia di ~50 cm, giro alla fermata B, poi si allineano i due giri. */
