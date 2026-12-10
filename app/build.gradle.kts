@@ -11,8 +11,8 @@ android {
         applicationId = "com.mizio.clooi"
         minSdk = 33          // Android 13+: Bluetooth moderno; Gemini Nano c'è solo su telefoni recenti
         targetSdk = 35
-        versionCode = 60
-        versionName = "0.60"
+        versionCode = 61
+        versionName = "0.61"
         // solo telefoni a 64 bit moderni (come l'S25): l'APK pesa molto meno
         ndk { abiFilters += listOf("arm64-v8a") }
     }

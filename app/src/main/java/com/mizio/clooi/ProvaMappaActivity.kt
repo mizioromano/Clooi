@@ -147,7 +147,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             setPadding(dp(12), dp(12), dp(12), dp(12))
         }
         val left = FrameLayout(this)
-        mapView = TopView(this)
+        mapView = TopView(this).apply { onTap = { x, y -> markAt(x, y) } }
         left.addView(mapView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         // ARCore ha bisogno di una superficie OpenGL: piccola, nell'angolo (non serve vedere il video)
         gl = GLSurfaceView(this).apply {
@@ -169,7 +169,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         col.addView(button("▶ Prova 4: due fermate col laser") { startTwoStations() })
         col.addView(button("▶ Prova 5: mappa di questa stanza") { startRoomMap(singleRoom = true) })
         col.addView(button("▶ Prova 6: mappa di tutta la casa") { startRoomMap(singleRoom = false) })
-        col.addView(button("🔍 Rianalizza l'ultima mappa (porte)") { reanalyze() })
+        col.addView(button("🗺 Mostra l'ultima mappa (tocca per segnare porte e stanze)") { showSavedMap() })
         col.addView(button("■ Ferma") { stopTest("fermata da te") })
         val heads = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         heads.addView(button("Testa ▲") { setHead(head - 15) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -1052,7 +1052,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     val dn = findDoors(world, px, py, map); val on = findMiddleObstacles(world, px, py)
                     doorsSeen += dn; obstSeen += on
                     val doors = merge(doorsSeen, 0.5); val obst = merge(obstSeen, 0.5)
-                    mapView.setLabels(mapLabels(stations, doors, obst))
+                    mapView.setLabels(mapLabels(stations, emptyList(), emptyList()))   // porte e stanze le segna la persona
                     Trace.log("MAPPA fermata $n porte viste ${dn.joinToString(" ") { "(${(it[0] * 100).toInt()},${(it[1] * 100).toInt()} larga ${(it[2] * 100).toInt()})" }} ostacoli ${on.size}; in tutto porte ${doors.size}, ostacoli ${obst.size}")
                     Trace.log("MAPPA fermata $n x=${"%.2f".format(px)} y=${"%.2f".format(py)} th=${"%.1f".format(Math.toDegrees(pth))} err=${"%.1f".format(err)}")
                     if (n == MAX_STATIONS) { log.appendLine("Raggiunto il massimo di $MAX_STATIONS fermate."); break }
@@ -1091,7 +1091,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 }
                 saveLaserMap(stations, map)
                 speak("Ho finito la mappa: ${stations.size} fermate.")
-                say("Mappa finita: ${stations.size} fermate, ${merge(doorsSeen, 0.5).size} porte viste, ${map.size} punti.\n$log\nRosso = pareti e mobili, linea = percorso. Fai una foto dello schermo e premi «Copia i risultati».")
+                say("Mappa finita: ${stations.size} fermate, ${map.size} punti.\n$log\nRosso = pareti e mobili, linea = percorso. Ora tocca la mappa per segnare le porte e i nomi delle stanze.")
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
                 robot.stop(); if (map.isNotEmpty()) saveLaserMap(stations, map)
                 say("Mappa interrotta: una fermata ci ha messo troppo (robot bloccato?). Mappa salvata fin qui.\n$log")
@@ -1126,6 +1126,59 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         doors.forEach { labels += TopView.Label(it[0], it[1], if (it[2] > 1f) "porta ×${it[2].toInt()}" else "porta?", Color.parseColor("#FFD54F")) }
         obst.forEach { labels += TopView.Label(it[0], it[1], "ostacolo", Color.parseColor("#4FA8FF")) }
         return labels
+    }
+
+    private val mapFile get() = java.io.File(filesDir, "laser_map.json")
+
+    /** Carica l'ultima mappa e la disegna con le porte e le stanze segnate a mano. */
+    private fun showSavedMap() {
+        if (job?.isActive == true) return
+        try {
+            val j = org.json.JSONObject(mapFile.readText())
+            val f = j.getJSONArray("fermate"); val pa = j.getJSONArray("punti")
+            val stations = (0 until f.length()).map { val a = f.getJSONArray(it); doubleArrayOf(a.getDouble(0), a.getDouble(1), a.getDouble(2)) }
+            val map = (0 until pa.length()).map { val a = pa.getJSONArray(it); floatArrayOf(a.getDouble(0).toFloat(), a.getDouble(1).toFloat()) }
+            mapView.showScan(map, emptyList(), stations.map { floatArrayOf(it[0].toFloat(), it[1].toFloat()) })
+            mapView.setLabels(savedLabels(j, stations))
+            val nd = j.optJSONArray("porte")?.length() ?: 0; val nr = j.optJSONArray("stanze")?.length() ?: 0
+            say("Ultima mappa: ${stations.size} fermate, ${map.size} punti. Segnate a mano: $nd porte, $nr stanze.\n" +
+                "Tocca la mappa dove c'è una porta o in mezzo a una stanza per segnarla. Tocca vicino a una scritta per toglierla.")
+        } catch (e: Exception) { say("Non trovo una mappa salvata: ${e.message}") }
+    }
+
+    private fun savedLabels(j: org.json.JSONObject, stations: List<DoubleArray>): List<TopView.Label> {
+        val labels = ArrayList(mapLabels(stations, emptyList(), emptyList()))
+        j.optJSONArray("porte")?.let { a -> for (i in 0 until a.length()) { val p = a.getJSONArray(i); labels += TopView.Label(p.getDouble(0).toFloat(), p.getDouble(1).toFloat(), "porta", Color.parseColor("#FFD54F")) } }
+        j.optJSONArray("stanze")?.let { a -> for (i in 0 until a.length()) { val p = a.getJSONArray(i); labels += TopView.Label(p.getDouble(0).toFloat(), p.getDouble(1).toFloat(), p.getString(2), Color.parseColor("#FF8AD8")) } }
+        return labels
+    }
+
+    /** Tocco sulla mappa: togli la scritta vicina, oppure segna una porta o il nome di una stanza. */
+    private fun markAt(x: Float, y: Float) {
+        if (job?.isActive == true) return
+        val j = try { org.json.JSONObject(mapFile.readText()) } catch (e: Exception) { return }
+        val doors = j.optJSONArray("porte") ?: org.json.JSONArray().also { j.put("porte", it) }
+        val rooms = j.optJSONArray("stanze") ?: org.json.JSONArray().also { j.put("stanze", it) }
+        fun near(a: org.json.JSONArray): Int? = (0 until a.length()).firstOrNull { val p = a.getJSONArray(it); hypot(p.getDouble(0) - x, p.getDouble(1) - y) < 0.3 }
+        fun save() { mapFile.writeText(j.toString()); showSavedMap() }
+        val nd = near(doors); val nr = near(rooms)
+        if (nd != null || nr != null) {
+            val what = if (nd != null) "la porta" else "«${rooms.getJSONArray(nr!!).getString(2)}»"
+            android.app.AlertDialog.Builder(this).setMessage("Togliere $what?")
+                .setPositiveButton("Togli") { _, _ -> if (nd != null) doors.remove(nd) else rooms.remove(nr!!); save() }
+                .setNegativeButton("No", null).show()
+            return
+        }
+        val input = android.widget.EditText(this).apply { hint = "es. cucina"; isSingleLine = true }
+        android.app.AlertDialog.Builder(this).setTitle("Cosa c'è qui?")
+            .setView(input)
+            .setPositiveButton("Porta") { _, _ -> doors.put(org.json.JSONArray(listOf(x.toDouble(), y.toDouble()))); save() }
+            .setNeutralButton("Stanza (scrivi il nome)") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isEmpty()) say("Scrivi il nome della stanza nella casella, poi premi «Stanza».")
+                else { rooms.put(org.json.JSONArray(listOf(x.toDouble(), y.toDouble(), name))); save() }
+            }
+            .setNegativeButton("Annulla", null).show()
     }
 
     /** Rifà il riconoscimento delle porte sull'ultima mappa salvata, senza muovere il robot. */
@@ -1232,6 +1285,14 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         class Label(val x: Float, val y: Float, val text: String, val color: Int)
         private val labels = ArrayList<Label>()
         fun setLabels(l: List<Label>) { labels.clear(); labels.addAll(l); invalidate() }
+        /** Tocco sulla mappa: riceve la posizione in metri (stesse coordinate dei punti). */
+        var onTap: ((Float, Float) -> Unit)? = null
+        private var vCx = 0f; private var vCz = 0f; private var vScale = 1f
+        override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
+            if (onTap == null) return false
+            if (e.action == android.view.MotionEvent.ACTION_UP) onTap?.invoke((e.x - width / 2f) / vScale + vCx, (e.y - height / 2f) / vScale + vCz)
+            return true
+        }
         private val labelP = Paint().apply { textSize = 30f; isAntiAlias = true; isFakeBoldText = true }
         private val labelBg = Paint().apply { color = Color.parseColor("#CC0B0F14") }
         private val dot2 = Paint().apply { color = Color.parseColor("#4FA8FF"); isAntiAlias = true }
@@ -1273,6 +1334,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             for (p in all) span = max(span, max(abs(p[0] - cx), abs(p[1] - cz)))
             span = min(span * 1.15f, 6f)
             val scale = min(width, height) / (2 * span)
+            vCx = cx; vCz = cz; vScale = scale
             fun sx(x: Float) = width / 2f + (x - cx) * scale
             fun sy(z: Float) = height / 2f + (z - cz) * scale
             var g = -6f
