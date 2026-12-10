@@ -133,6 +133,8 @@ class SettingsActivity : ComponentActivity() {
 
         section("Mappe")
         button("🗺️ Mappe delle stanze") { startActivity(android.content.Intent(this, MapActivity::class.java)) }
+        note("Nuova mappa, fase 1: prova se ARCore tiene la posizione a terra e se il laser dell'S25 Ultra si legge.")
+        button("🧪 Prova mappa: ARCore + laser") { startActivity(android.content.Intent(this, ProvaMappaActivity::class.java)) }
 
         section("Registro per Claude")
         note("Se qualcosa va storto (mappa, movimenti), premi qui e incolla il testo nella chat con Claude: dice esattamente cosa ha fatto il robot.")

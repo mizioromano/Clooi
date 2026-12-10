@@ -1,0 +1,674 @@
+package com.mizio.clooi
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.opengl.GLES11Ext
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.SystemClock
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
+import com.google.ar.core.ArCoreApk
+import com.google.ar.core.Config
+import com.google.ar.core.Pose
+import com.google.ar.core.Session
+import com.google.ar.core.SharedCamera
+import com.google.ar.core.TrackingState
+import com.google.ar.core.exceptions.NotYetAvailableException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.EnumSet
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+import kotlin.math.tan
+
+/**
+ * Fase 1 della nuova mappa: due prove di fattibilità, senza toccare il resto dell'app.
+ *
+ * Prova 1 — ARCore a 15 cm da terra: il robot fa un quadrato di 1 m in retromarcia (la retrocamera guarda
+ * dove va) misurando la strada con ARCore invece che col tempo, poi torna al punto di partenza guidato da ARCore.
+ * Si misura col metro quanto si è fermato lontano dal segno di partenza.
+ *
+ * Prova 2 — Laser 8×8 dell'S25 Ultra (VL53L8, quello della messa a fuoco): letto dai metadati Samsung della
+ * fotocamera mentre ARCore la usa (camera condivisa). Mostra quante misure al secondo arrivano.
+ *
+ * Formato del laser osservato dalla community (non ufficiale): "samsung.android.control.dofMultiInfo" = [13, 9, …],
+ * "samsung.android.control.dofMultiData" = 468 interi (13×9 celle × 4); la distanza in mm della cella è nei
+ * 13 bit bassi del secondo valore; la griglia è ruotata di 90° rispetto alla fotocamera.
+ */
+@android.annotation.SuppressLint("MissingPermission")
+@Suppress("DEPRECATION")
+class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
+
+    private lateinit var robot: LooiBle
+    private lateinit var info: TextView
+    private lateinit var result: TextView
+    private lateinit var mapView: TopView
+    private lateinit var gl: GLSurfaceView
+    private val main = Handler(Looper.getMainLooper())
+    private val accent = Color.parseColor("#5FF5E0")
+
+    // ---- ARCore e fotocamera ----
+    private var session: Session? = null
+    private var shared: SharedCamera? = null
+    private var cameraId: String? = null
+    private var installRequested = false
+    private var camThread: HandlerThread? = null
+    private var cam: Handler? = null
+    private var device: CameraDevice? = null
+    private var capture: CameraCaptureSession? = null
+    private var builder: CaptureRequest.Builder? = null
+    private var tex = 0
+    private val arLock = Any()
+    @Volatile private var arRunning = false
+    @Volatile private var opening = false
+    @Volatile private var setupError: String? = null
+    private var depthSupported = false
+
+    // ---- stato letto da ARCore ----
+    @Volatile private var pose: Pose? = null
+    @Volatile private var tracking = "—"
+    @Volatile private var trackingOk = false
+    @Volatile private var lostCount = 0
+    private var wasTracking = false
+    @Volatile private var depthFrames = 0
+    @Volatile private var arFrames = 0
+
+    // ---- laser ----
+    private val infoKey = CaptureResult.Key("samsung.android.control.dofMultiInfo", IntArray::class.java)
+    private val dataKey = CaptureResult.Key("samsung.android.control.dofMultiData", IntArray::class.java)
+    @Volatile private var laser: IntArray? = null          // 64 distanze in mm (0 = nessuna), righe×colonne come la fotocamera
+    @Volatile private var laserZones = 0
+    @Volatile private var laserHz = 0f
+    @Volatile private var laserTotal = 0
+    @Volatile private var results = 0
+    private var laserCount = 0
+    private var laserRateStart = 0L
+    private var lastLaserAt = 0L
+    private var afRetried = false
+    private var vendorKeysLogged = false
+    private var lastLaserPointsAt = 0L
+
+    // ---- prova 1 ----
+    private var job: Job? = null
+    private var headingOffset: Double? = null
+
+    // =====================================================================================
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        robot = LooiBle.get(this)
+        robot.stop()
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.BLACK)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        val left = FrameLayout(this)
+        mapView = TopView(this)
+        left.addView(mapView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // ARCore ha bisogno di una superficie OpenGL: piccola, nell'angolo (non serve vedere il video)
+        gl = GLSurfaceView(this).apply {
+            preserveEGLContextOnPause = true
+            setEGLContextClientVersion(2)
+            setEGLConfigChooser(8, 8, 8, 8, 16, 0)
+            setRenderer(this@ProvaMappaActivity)
+            renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        }
+        left.addView(gl, FrameLayout.LayoutParams(dp(4), dp(4), Gravity.BOTTOM or Gravity.END))
+        root.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.3f))
+
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
+        col.addView(TextView(this).apply { text = "Prova mappa: ARCore + laser"; textSize = 18f; setTextColor(accent) })
+        info = TextView(this).apply { setTextColor(accent); typeface = Typeface.MONOSPACE; textSize = 12f; setPadding(0, dp(6), 0, dp(6)) }
+        col.addView(info)
+        col.addView(button("▶ Prova 1: quadrato di 1 m e ritorno") { startSquare() })
+        col.addView(button("■ Ferma") { stopTest("fermata da te") })
+        col.addView(button("📋 Copia i risultati") {
+            val cb = getSystemService(ClipboardManager::class.java)
+            cb.setPrimaryClip(ClipData.newPlainText("Prova mappa Clooi", summary() + "\n\n" + Trace.dump()))
+            (it as Button).text = "Copiato! Incollalo nella chat"
+        })
+        result = TextView(this).apply { setTextColor(Color.WHITE); textSize = 13f; setPadding(0, dp(8), 0, 0) }
+        col.addView(result)
+        val scroll = ScrollView(this).apply { addView(col) }
+        root.addView(scroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        setContentView(root)
+
+        result.text = "Prima della prova 1: segna col nastro adesivo dove sono le ruote, " +
+            "metti il robot a terra con almeno 1,5 m libero dietro di lui (va in retromarcia) e aspetta «ARCore: TRACKING»."
+        main.post(refresh)
+    }
+
+    private fun button(label: String, onClick: (View) -> Unit) = Button(this).apply {
+        text = label; isAllCaps = false; setOnClickListener(onClick)
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) }
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private val refresh = object : Runnable {
+        override fun run() {
+            info.text = summary()
+            mapView.invalidate()
+            main.postDelayed(this, 250)
+        }
+    }
+
+    private fun summary(): String {
+        val p = pose
+        val pos = if (p != null) "x=${cm(p.tx())} z=${cm(p.tz())} h=${cm(p.ty())} cm  dir=${heading()?.toInt() ?: "?"}°" else "—"
+        val grid = laser
+        val centre = grid?.let { centreMm(it) }
+        return buildString {
+            appendLine("Robot: ${if (robot.isReady) "collegato" else "NON collegato"}")
+            appendLine("ARCore: $tracking  (perso ${lostCount} volte)")
+            appendLine("Posizione: $pos")
+            appendLine("Profondità ARCore: ${if (depthSupported) "supportata, $depthFrames immagini" else "non supportata"}")
+            appendLine("Laser 8×8: ${"%.1f".format(laserHz)} al secondo, $laserZones/64 zone, totale $laserTotal")
+            appendLine("Laser al centro: ${centre?.let { "${it / 10} cm" } ?: "—"}")
+            setupError?.let { appendLine("Errore: $it") }
+        }.trimEnd()
+    }
+
+    private fun cm(m: Float) = (m * 100).toInt()
+
+    // =====================================================================================
+    // Ciclo di vita
+
+    override fun onResume() {
+        super.onResume()
+        if (camThread == null) {
+            camThread = HandlerThread("prova-camera").also { it.start() }
+            cam = Handler(camThread!!.looper)
+        }
+        try {
+            if (session == null) {
+                when (ArCoreApk.getInstance().requestInstall(this, !installRequested)) {
+                    ArCoreApk.InstallStatus.INSTALL_REQUESTED -> { installRequested = true; return }
+                    else -> {}
+                }
+                val s = Session(this, EnumSet.of(Session.Feature.SHARED_CAMERA))
+                val c = Config(s)
+                depthSupported = s.isDepthModeSupported(Config.DepthMode.AUTOMATIC)
+                c.setDepthMode(if (depthSupported) Config.DepthMode.AUTOMATIC else Config.DepthMode.DISABLED)
+                c.setFocusMode(Config.FocusMode.AUTO)
+                c.setPlaneFindingMode(Config.PlaneFindingMode.DISABLED)
+                c.setLightEstimationMode(Config.LightEstimationMode.DISABLED)
+                c.setUpdateMode(Config.UpdateMode.LATEST_CAMERA_IMAGE)
+                s.configure(c)
+                session = s
+                shared = s.sharedCamera
+                cameraId = s.cameraConfig.cameraId
+                Trace.log("PROVA ARCore pronto: camera=$cameraId profondità=${depthSupported}")
+            }
+        } catch (e: Exception) {
+            setupError = "ARCore: ${e.javaClass.simpleName} ${e.message ?: ""}"
+            Trace.log("PROVA $setupError")
+            return
+        }
+        gl.onResume()
+        gl.queueEvent { if (tex != 0) openCamera() }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        stopTest(null)
+        closeCamera()
+        gl.onPause()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        main.removeCallbacks(refresh)
+        session?.close(); session = null
+        camThread?.quitSafely(); camThread = null
+    }
+
+    // =====================================================================================
+    // Fotocamera condivisa con ARCore
+
+    private fun openCamera() {
+        val s = session ?: return
+        val sc = shared ?: return
+        val id = cameraId ?: return
+        val h = cam ?: return
+        if (opening || device != null) return
+        opening = true
+        s.setCameraTextureName(tex)
+        h.post {
+            try {
+                val cb = object : CameraDevice.StateCallback() {
+                    override fun onOpened(d: CameraDevice) { device = d; configure(d) }
+                    override fun onDisconnected(d: CameraDevice) { d.close(); device = null; opening = false; arRunning = false }
+                    override fun onError(d: CameraDevice, error: Int) {
+                        d.close(); device = null; opening = false; arRunning = false
+                        setupError = "fotocamera occupata o in errore ($error)"
+                        Trace.log("PROVA $setupError")
+                    }
+                }
+                getSystemService(CameraManager::class.java).openCamera(id, sc.createARDeviceStateCallback(cb, h), h)
+            } catch (e: Exception) {
+                opening = false
+                setupError = "apertura fotocamera: ${e.message}"
+                Trace.log("PROVA $setupError")
+            }
+        }
+    }
+
+    private fun configure(d: CameraDevice) {
+        val sc = shared ?: return
+        val h = cam ?: return
+        try {
+            sc.setAppSurfaces(d.id, emptyList())
+            val surfaces = ArrayList(sc.arCoreSurfaces)
+            val b = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
+            surfaces.forEach { b.addTarget(it) }
+            // Il laser si accende con la messa a fuoco: si parte in modalità "foto" e poi si passa a "video"
+            b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            builder = b
+            val stateCb = object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(cs: CameraCaptureSession) {
+                    capture = cs
+                    try { cs.setRepeatingRequest(b.build(), captureCb, h) } catch (e: Exception) { setupError = "avvio video: ${e.message}" }
+                }
+                override fun onActive(cs: CameraCaptureSession) {
+                    if (arRunning) return
+                    h.postDelayed({
+                        try {
+                            b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                            cs.setRepeatingRequest(b.build(), captureCb, h)
+                        } catch (_: Exception) {}
+                        h.postDelayed({ resumeAr() }, 500)
+                    }, 350)
+                }
+                override fun onConfigureFailed(cs: CameraCaptureSession) {
+                    setupError = "la fotocamera ha rifiutato la sessione condivisa"
+                    Trace.log("PROVA $setupError")
+                }
+            }
+            d.createCaptureSession(surfaces, sc.createARSessionStateCallback(stateCb, h), h)
+        } catch (e: Exception) {
+            setupError = "configurazione fotocamera: ${e.message}"
+            Trace.log("PROVA $setupError")
+        }
+    }
+
+    private fun resumeAr() {
+        val s = session ?: return
+        try {
+            synchronized(arLock) { s.resume() }
+            shared?.setCaptureCallback(captureCb, cam)
+            arRunning = true
+            laserRateStart = SystemClock.elapsedRealtime()
+            lastLaserAt = laserRateStart
+            Trace.log("PROVA ARCore avviato")
+        } catch (e: Exception) {
+            setupError = "avvio ARCore: ${e.javaClass.simpleName} ${e.message ?: ""}"
+            Trace.log("PROVA $setupError")
+        }
+    }
+
+    private fun closeCamera() {
+        arRunning = false
+        synchronized(arLock) { try { session?.pause() } catch (_: Exception) {} }
+        try { capture?.close() } catch (_: Exception) {}
+        capture = null
+        try { device?.close() } catch (_: Exception) {}
+        device = null
+        opening = false
+    }
+
+    /** Se il laser tace per 4 s, prova una volta a "risvegliare" la messa a fuoco. */
+    private fun retryAf() {
+        val b = builder ?: return
+        val cs = capture ?: return
+        afRetried = true
+        Trace.log("PROVA laser muto: riavvio la messa a fuoco")
+        try {
+            b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            cs.setRepeatingRequest(b.build(), captureCb, cam)
+            cam?.postDelayed({
+                try {
+                    b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                    cs.setRepeatingRequest(b.build(), captureCb, cam)
+                } catch (_: Exception) {}
+            }, 400)
+        } catch (_: Exception) {}
+    }
+
+    private val captureCb = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(cs: CameraCaptureSession, req: CaptureRequest, r: TotalCaptureResult) {
+            results++
+            var grid = decodeLaser(r)
+            if (grid == null) for (p in r.physicalCameraResults.values) { grid = decodeLaser(p); if (grid != null) break }
+            val now = SystemClock.elapsedRealtime()
+            if (!vendorKeysLogged && results == 60) {
+                vendorKeysLogged = true
+                val names = r.keys.map { it.name }.filter { it.startsWith("samsung") }
+                Trace.log("PROVA chiavi Samsung nei metadati (${names.size}): ${names.take(40).joinToString()}")
+            }
+            if (grid != null) {
+                laser = grid
+                laserZones = grid.count { it > 0 }
+                laserCount++; laserTotal++
+                lastLaserAt = now
+                if (now - lastLaserPointsAt > 200) { lastLaserPointsAt = now; addLaserPoints(grid) }
+            } else if (arRunning && !afRetried && now - lastLaserAt > 4000) {
+                retryAf()
+            }
+            if (now - laserRateStart >= 1000) {
+                laserHz = laserCount * 1000f / (now - laserRateStart)
+                laserCount = 0; laserRateStart = now
+            }
+        }
+    }
+
+    private fun array(r: CaptureResult, key: CaptureResult.Key<IntArray>): IntArray? {
+        try { r.get(key)?.let { return it } } catch (_: Exception) {}
+        for (k in r.keys) if (k.name == key.name) try { (r.get(k) as? IntArray)?.let { return it } } catch (_: Exception) {}
+        return null
+    }
+
+    /** 64 distanze in mm, riga per riga come l'immagine della fotocamera; null se il laser non c'è. */
+    private fun decodeLaser(r: CaptureResult): IntArray? {
+        val inf = array(r, infoKey) ?: return null
+        val data = array(r, dataKey) ?: return null
+        if (inf.size < 2 || inf[0] != 13 || inf[1] != 9 || data.size != 468) return null
+        val out = IntArray(64)
+        var n = 0
+        for (y in 0 until 8) for (x in 0 until 8) {
+            val raw = data[(y * 13 + x) * 4 + 1] and 0xffff
+            val mm = raw and 0x1fff
+            if (mm == 0) continue
+            out[x * 8 + 7 - y] = mm      // griglia ruotata di 90° rispetto alla fotocamera
+            n++
+        }
+        return if (n == 0) null else out
+    }
+
+    private fun centreMm(g: IntArray): Int? {
+        val v = listOf(27, 28, 35, 36).map { g[it] }.filter { it > 0 }.sorted()
+        return if (v.isEmpty()) null else v[v.size / 2]
+    }
+
+    /** Porta le misure del laser nella mappa vista dall'alto (solo ostacoli, non il pavimento). */
+    private fun addLaserPoints(g: IntArray) {
+        val p = pose ?: return
+        if (!trackingOk) return
+        val half = Math.toRadians(22.5)
+        val floorY = mapView.floorY ?: return
+        val pts = ArrayList<FloatArray>()
+        for (row in 0 until 8) for (c in 0 until 8) {
+            val mm = g[row * 8 + c]
+            if (mm <= 0 || mm > 4000) continue
+            val ax = tan(((c + 0.5) / 8.0 - 0.5) * 2 * half)
+            val ay = tan(((row + 0.5) / 8.0 - 0.5) * 2 * half)
+            val len = sqrt(ax * ax + ay * ay + 1.0)
+            val d = mm / 1000.0
+            val local = floatArrayOf((ax / len * d).toFloat(), (-ay / len * d).toFloat(), (-1 / len * d).toFloat())
+            val w = p.transformPoint(local)
+            if (w[1] > floorY + 0.04f && w[1] < floorY + 1.2f) pts += floatArrayOf(w[0], w[2])
+        }
+        if (pts.isNotEmpty()) main.post { mapView.addObstacles(pts) }
+    }
+
+    // =====================================================================================
+    // OpenGL: serve solo per far girare ARCore
+
+    override fun onSurfaceCreated(g: GL10?, config: EGLConfig?) {
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        val ids = IntArray(1)
+        GLES20.glGenTextures(1, ids, 0)
+        tex = ids[0]
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, tex)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        openCamera()
+    }
+
+    override fun onSurfaceChanged(g: GL10?, width: Int, height: Int) {
+        GLES20.glViewport(0, 0, width, height)
+        session?.setDisplayGeometry(windowManager.defaultDisplay.rotation, max(1, width), max(1, height))
+    }
+
+    override fun onDrawFrame(g: GL10?) {
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        if (!arRunning) return
+        val s = session ?: return
+        synchronized(arLock) {
+            if (!arRunning) return
+            try {
+                val frame = s.update()
+                arFrames++
+                val c = frame.camera
+                val st = c.trackingState
+                trackingOk = st == TrackingState.TRACKING
+                tracking = if (trackingOk) "TRACKING" else "${st.name} (${c.trackingFailureReason.name})"
+                if (wasTracking && !trackingOk) { lostCount++; Trace.log("PROVA ARCore perso: ${c.trackingFailureReason.name}") }
+                wasTracking = trackingOk
+                if (trackingOk) {
+                    val p = c.pose
+                    pose = p
+                    main.post { mapView.addTrack(p.tx(), p.ty(), p.tz()) }
+                }
+                if (depthSupported) try { frame.acquireDepthImage16Bits().use { depthFrames++ } } catch (_: NotYetAvailableException) {}
+            } catch (e: Exception) {
+                if (setupError == null) { setupError = "ARCore update: ${e.javaClass.simpleName}"; Trace.log("PROVA $setupError") }
+            }
+        }
+    }
+
+    // =====================================================================================
+    // Prova 1: quadrato di 1 m in retromarcia, misurato da ARCore, poi ritorno al via
+
+    /** Direzione (gradi, antioraria vista dall'alto) in cui il robot va in RETROMARCIA, secondo ARCore. */
+    private fun heading(): Double? {
+        val p = pose ?: return null
+        val x = p.xAxis
+        if (hypot(x[0].toDouble(), x[2].toDouble()) < 0.3) return null
+        val yawX = Math.toDegrees(atan2(-x[2].toDouble(), x[0].toDouble()))
+        return norm(yawX + (headingOffset ?: 90.0))
+    }
+
+    private fun norm(a: Double): Double { var v = a % 360; if (v > 180) v -= 360; if (v < -180) v += 360; return v }
+
+    private fun say(s: String) { result.text = s; Trace.log("PROVA $s") }
+
+    private fun stopTest(why: String?) {
+        if (job?.isActive == true) { job?.cancel(); why?.let { say("Prova interrotta: $it") } }
+        robot.stop()
+    }
+
+    private suspend fun waitTracking(maxMs: Long = 8000): Boolean {
+        val t0 = SystemClock.elapsedRealtime()
+        while (!trackingOk) {
+            if (SystemClock.elapsedRealtime() - t0 > maxMs) return false
+            delay(100)
+        }
+        return true
+    }
+
+    private fun pos(): Pair<Double, Double>? = pose?.let { it.tx().toDouble() to it.tz().toDouble() }
+
+    /** Va in retromarcia finché ARCore dice che ha fatto [cm]; restituisce i cm fatti davvero (ARCore) e quelli "a tempo". */
+    private suspend fun reverse(cm: Double): Pair<Double, Double> {
+        val start = pos() ?: return 0.0 to 0.0
+        val odo0 = robot.odometerCm
+        var lastProgress = 0.0
+        var lastProgressAt = SystemClock.elapsedRealtime()
+        while (true) {
+            if (!trackingOk) {
+                robot.stop()
+                if (!waitTracking(5000)) throw IllegalStateException("ARCore ha perso la posizione per più di 5 s")
+            }
+            val p = pos() ?: continue
+            val done = hypot(p.first - start.first, p.second - start.second) * 100
+            if (done >= cm - 2) break
+            if (done - lastProgress > 1) { lastProgress = done; lastProgressAt = SystemClock.elapsedRealtime() }
+            else if (SystemClock.elapsedRealtime() - lastProgressAt > 3000) throw IllegalStateException("bloccato dopo ${done.toInt()} cm (bordo, ostacolo o ruote che slittano)")
+            val speed = if (cm - done < 15) -45 else -70
+            robot.move(speed, 0, 0.3, raw = true)
+            delay(100)
+        }
+        robot.stop()
+        delay(500)
+        val p = pos() ?: start
+        val done = hypot(p.first - start.first, p.second - start.second) * 100
+        if (headingOffset == null && done > 30) {
+            // la prima volta impara come la fotocamera è girata rispetto alla direzione di marcia
+            val moveDir = Math.toDegrees(atan2(-(p.second - start.second), p.first - start.first))
+            val x = pose!!.xAxis
+            val yawX = Math.toDegrees(atan2(-x[2].toDouble(), x[0].toDouble()))
+            headingOffset = norm(moveDir - yawX)
+            Trace.log("PROVA direzione di marcia imparata: scarto ${headingOffset!!.toInt()}°")
+        }
+        return done to abs(robot.odometerCm - odo0)
+    }
+
+    /** Si gira finché ARCore dice che la retromarcia punta a [target] gradi. */
+    private suspend fun turnTo(target: Double) {
+        repeat(4) {
+            if (!waitTracking(5000)) throw IllegalStateException("ARCore ha perso la posizione durante il giro")
+            val h = heading() ?: return
+            val err = norm(target - h)
+            if (abs(err) < 4) return
+            robot.turnDegrees(abs(err), right = err < 0)
+            delay(200)
+            val t0 = SystemClock.elapsedRealtime()
+            while (robot.moving && SystemClock.elapsedRealtime() - t0 < 12_000) delay(60)
+            delay(600)
+        }
+    }
+
+    private fun startSquare() {
+        if (job?.isActive == true) return
+        if (!robot.isReady) { say("Il robot non è collegato: torna alla faccia, aspetta che si colleghi e riprova."); return }
+        headingOffset = null
+        mapView.clearTrack()
+        job = lifecycleScope.launch {
+            val report = StringBuilder()
+            try {
+                say("Aspetto che ARCore veda bene…")
+                if (!waitTracking(10_000)) { say("ARCore non trova la posizione: inclina la testa perché la retrocamera veda mobili o pareti, non solo il pavimento, e riprova."); return@launch }
+                val start = pos()!!
+                mapView.floorY = pose!!.ty() - 0.13f
+                val lost0 = lostCount
+                var target: Double? = null
+                for (side in 1..4) {
+                    say("Lato $side di 4: retromarcia di 100 cm…")
+                    target?.let { turnTo(it) }
+                    val (arcm, timecm) = reverse(100.0)
+                    report.appendLine("Lato $side: ARCore ${arcm.toInt()} cm, stima a tempo ${timecm.toInt()} cm")
+                    val h = heading() ?: throw IllegalStateException("direzione non leggibile")
+                    target = norm(h + 90)
+                    say("Lato $side fatto. Giro di 90°…")
+                }
+                turnTo(target!!)
+                // ritorno al via, a tratti, ricontrollando con ARCore
+                repeat(6) {
+                    val p = pos() ?: return@repeat
+                    val dx = start.first - p.first; val dz = start.second - p.second
+                    val dist = hypot(dx, dz) * 100
+                    if (dist < 4) return@repeat
+                    say("Torno al via: mancano ${dist.toInt()} cm…")
+                    turnTo(Math.toDegrees(atan2(-dz, dx)))
+                    reverse(min(dist, 60.0))
+                }
+                val p = pos()!!
+                val err = hypot(p.first - start.first, p.second - start.second) * 100
+                report.appendLine("Ritorno: fermo a ${err.toInt()} cm dal via secondo ARCore")
+                report.appendLine("ARCore perso durante la prova: ${lostCount - lost0} volte")
+                report.appendLine("Laser: ${"%.1f".format(laserHz)} misure al secondo, totale $laserTotal")
+                say("Finito!\n$report\nOra misura col metro quanto è lontano dal segno di nastro: se è meno di 10 cm la prova è superata. Poi premi «Copia i risultati» e incollali nella chat con Claude.")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                robot.stop()
+                say("Prova non riuscita: ${e.message}\n$report")
+            }
+        }
+    }
+
+    // =====================================================================================
+
+    /** Mappa vista dall'alto: percorso (azzurro), via (verde), ostacoli visti dal laser (rosso), griglia ogni 50 cm. */
+    class TopView(ctx: Context) : View(ctx) {
+        private val track = ArrayList<FloatArray>()
+        private val obstacles = ArrayList<FloatArray>()
+        var floorY: Float? = null
+        private val grid = Paint().apply { color = Color.parseColor("#33FFFFFF"); strokeWidth = 1f }
+        private val line = Paint().apply { color = Color.parseColor("#5FF5E0"); strokeWidth = 4f; isAntiAlias = true }
+        private val dot = Paint().apply { color = Color.parseColor("#FF5A5A"); isAntiAlias = true }
+        private val startP = Paint().apply { color = Color.parseColor("#7CFC7C"); isAntiAlias = true }
+        private val text = Paint().apply { color = Color.parseColor("#99FFFFFF"); textSize = 28f; isAntiAlias = true }
+
+        fun addTrack(x: Float, y: Float, z: Float) {
+            if (floorY == null) floorY = y - 0.13f
+            val last = track.lastOrNull()
+            if (last == null || hypot((last[0] - x).toDouble(), (last[1] - z).toDouble()) > 0.02) track += floatArrayOf(x, z)
+        }
+        fun addObstacles(pts: List<FloatArray>) {
+            obstacles.addAll(pts)
+            while (obstacles.size > 4000) obstacles.removeAt(0)
+        }
+        fun clearTrack() { track.clear(); obstacles.clear() }
+
+        override fun onDraw(c: Canvas) {
+            c.drawColor(Color.parseColor("#0B0F14"))
+            val all = track + obstacles
+            val cx = if (track.isEmpty()) 0f else track.first()[0]
+            val cz = if (track.isEmpty()) 0f else track.first()[1]
+            var span = 1.0f
+            for (p in all) span = max(span, max(abs(p[0] - cx), abs(p[1] - cz)))
+            span = min(span * 1.15f, 6f)
+            val scale = min(width, height) / (2 * span)
+            fun sx(x: Float) = width / 2f + (x - cx) * scale
+            fun sy(z: Float) = height / 2f + (z - cz) * scale
+            var g = -6f
+            while (g <= 6f) {
+                c.drawLine(sx(cx + g), 0f, sx(cx + g), height.toFloat(), grid)
+                c.drawLine(0f, sy(cz + g), width.toFloat(), sy(cz + g), grid)
+                g += 0.5f
+            }
+            for (p in obstacles) c.drawCircle(sx(p[0]), sy(p[1]), 3f, dot)
+            for (i in 1 until track.size) c.drawLine(sx(track[i - 1][0]), sy(track[i - 1][1]), sx(track[i][0]), sy(track[i][1]), line)
+            track.firstOrNull()?.let { c.drawCircle(sx(it[0]), sy(it[1]), 10f, startP) }
+            track.lastOrNull()?.let { c.drawCircle(sx(it[0]), sy(it[1]), 8f, line) }
+            c.drawText("griglia: 50 cm", 16f, height - 16f, text)
+        }
+    }
+}

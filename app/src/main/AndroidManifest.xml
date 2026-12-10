@@ -61,6 +61,15 @@
             android:label="Mappe" />
 
         <activity
+            android:name=".ProvaMappaActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/Theme.Looi.Face" />
+
+        <!-- ARCore serve solo alla prova della nuova mappa: l'app si installa anche senza -->
+        <meta-data android:name="com.google.ar.core" android:value="optional" />
+
+        <activity
             android:name=".SettingsActivity"
             android:exported="false"
             android:label="Impostazioni" />
