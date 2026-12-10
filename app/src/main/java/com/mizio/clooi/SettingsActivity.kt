@@ -115,6 +115,9 @@ class SettingsActivity : ComponentActivity() {
         button("Prova: gira a destra 90°") { LooiBle.get(this).play(Gesture.TURN_RIGHT, null, null, 90.0) }
         note("Calibrazione guidata e correzione dell'ultima misura: nel Telecomando qui sotto.")
 
+        section("Mappe")
+        button("🗺️ Mappe delle stanze") { startActivity(android.content.Intent(this, MapActivity::class.java)) }
+
         section("Telecomando")
         button("🎮 Telecomando e prova sensori") {
             startActivity(android.content.Intent(this, RemoteActivity::class.java))

@@ -101,6 +101,17 @@ class Brain(
             .filter { it.isNotBlank() && it != "niente" && it.length < 40 }
     }
 
+    /** Domanda su una foto che vuole JSON in risposta: Gemini gratis se c'è (con riserva Claude), altrimenti Claude. */
+    suspend fun askImageJson(img: String, prompt: String): String {
+        if (cloud.available) {
+            try { return cloud.askImage(img, prompt, json = true) } catch (e: Exception) {
+                if (prefs.claudeKey.isBlank()) throw e
+            }
+        }
+        if (prefs.claudeKey.isNotBlank()) return claude.askImage(img, prompt)
+        throw IllegalStateException("nessun cervello che vede")
+    }
+
     val canSee get() = cloud.available || prefs.claudeKey.isNotBlank()
 
     fun forget() { nano.forget(); cloud.forget(); claude.forget() }

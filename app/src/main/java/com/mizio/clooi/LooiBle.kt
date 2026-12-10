@@ -60,7 +60,8 @@ enum class Gesture(val key: String, val label: String, val movesBase: Boolean) {
     CENTER("testa_dritta", "Testa dritta", false),
     EXPLORE("esplora", "Esplorare", true),
     SCOUT("giro_e_guarda", "Fare un giro e riconoscere le cose", true),
-    MUSIC("balla_a_tempo", "Ballare a tempo della musica che senti", true);
+    MUSIC("balla_a_tempo", "Ballare a tempo della musica che senti", true),
+    MAP("mappa_stanza", "Fare la mappa della stanza", true);
 
     companion object {
         fun from(s: String?): Gesture? {
@@ -467,6 +468,10 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         if (lifted) { s = 0; t = 0 }
         if (s > 0 && frontBlocked) s = 0
         if (s < 0 && (cliff[2] == 0 || cliff[3] == 0)) s = 0
+        if (s != 0 && t == 0) {
+            val cmps = prefs.cmPerSec * abs(s) / max(10, prefs.calibSpeed).toDouble()
+            odometerCm += (if (s > 0) 1 else -1) * cmps * 0.05
+        }
         val zero = s == 0 && t == 0
         // Fermo: manda "00 00" ogni 250 ms per tenere viva la connessione.
         if (zero && lastSentZero && tickCount % 5 != 0) return
@@ -565,7 +570,11 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
                         val gn = kotlin.math.sqrt((up[0] * up[0] + up[1] * up[1] + up[2] * up[2]).toDouble()).coerceAtLeast(1e-3)
                         // velocità di rotazione attorno alla verticale, qualunque sia l'inclinazione del telefono
                         val rate = (e.values[0] * up[0] + e.values[1] * up[1] + e.values[2] * up[2]) / gn
-                        if (dt in 0.0..0.2) yaw += Math.toDegrees(rate * dt)
+                        if (dt in 0.0..0.2) {
+                            val d = Math.toDegrees(rate * dt)
+                            yaw += d
+                            heading += d / prefs.gyroScale
+                        }
                     }
                     lastGyroNs = e.timestamp
                 }
@@ -581,8 +590,23 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         gyroSensor?.let { sensors?.registerListener(gyroListener, it, SensorManager.SENSOR_DELAY_FASTEST) }
     }
 
+    /** Direzione assoluta in gradi (sinistra = positivo) da quando è stata accesa la bussola. */
+    @Volatile var heading = 0.0; private set
+    private var keepGyro = false
+
+    val headCenter get() = prefs.headCenter
+
+    /** Tiene acceso il giroscopio (per la mappa): la direzione si accumula da qui. */
+    fun startHeading() { keepGyro = true; heading = 0.0; gyroStart() }
+    fun stopHeading() { keepGyro = false; if (!turning) gyroStop() }
+
+    /** Contachilometri: cm percorsi in linea retta (avanti +, indietro -), stimati dalla calibrazione. */
+    @Volatile var odometerCm = 0.0
+    var turning = false; private set
+    val moving get() = turning || SystemClock.elapsedRealtime() < motionDeadline
+
     private fun gyroStop() {
-        if (!gyroOn) return
+        if (!gyroOn || keepGyro) return
         gyroOn = false
         sensors?.unregisterListener(gyroListener)
     }
@@ -594,12 +618,13 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         val token = gestureToken
         val target = abs(deg) * prefs.gyroScale
         val sign = if (right) -1 else 1
+        turning = true
         gyroStart()
         val startMs = SystemClock.elapsedRealtime()
         val timeoutMs = (target / 20.0 * 1000).toLong() + 4000 // anche se gira piano (20°/s) non resta bloccato
         main.postDelayed(object : Runnable {
             override fun run() {
-                if (gestureToken != token || !isReady) { gyroStop(); return }
+                if (gestureToken != token || !isReady) { turning = false; gyroStop(); return }
                 val done = abs(yaw)
                 val remaining = target - done - prefs.turnOvershoot
                 if (remaining <= 0 || SystemClock.elapsedRealtime() - startMs > timeoutMs) {
@@ -611,6 +636,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
                         lastTurnMeasured = total / prefs.gyroScale
                         val slide = (total - stoppedAt).coerceIn(0.0, 40.0)
                         prefs.turnOvershoot = (prefs.turnOvershoot * 0.6f + slide.toFloat() * 0.4f)
+                        turning = false
                         gyroStop()
                     }, 500)
                     return
@@ -671,7 +697,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
             Gesture.REST -> head(min(255, c + 90), 0)
             Gesture.CENTER -> head(c, 0)
             Gesture.EXPLORE -> { explore((seconds ?: 120.0).toInt()); return }
-            Gesture.SCOUT, Gesture.MUSIC -> return // gestiti dall'app (fotocamera / microfono)
+            Gesture.SCOUT, Gesture.MUSIC, Gesture.MAP -> return // gestiti dall'app (fotocamera / microfono)
         }
         for ((at, action) in steps) main.postDelayed({ if (gestureToken == token && isReady) action() }, at)
     }

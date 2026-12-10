@@ -78,6 +78,7 @@ class NanoBrain(private val prefs: Prefs) {
             appendLine("secondi: quanto dura il movimento per avanti, indietro, gira_a_sinistra, gira_a_destra, giro_completo, esplora (es. \"vai avanti per 5 secondi\" = 5, \"esplora\" = 120); 0 = durata normale. Massimo 60, esplora fino a 600.")
             appendLine("Quando ti chiedono solo di muoverti (girare, andare avanti, ballare...) metti testo vuoto: il robot fa un bip di conferma, non serve dire niente.")
             appendLine("cm: distanza per avanti/indietro se la chiedono (es. \"vai avanti di un metro\" = 100). gradi: angolo per gira_a_destra/gira_a_sinistra/giro_completo (es. \"gira a destra di 45 gradi\" = 45). 0 se non detti.")
+            appendLine("Se ti chiedono di fare la mappa della stanza, usa il gesto mappa_stanza (testo vuoto).")
             appendLine("Se ti chiedono di ballare la musica che c'è, a tempo o a ritmo, usa il gesto balla_a_tempo (testo vuoto).")
             appendLine("Se ti chiedono di fare un giro e guardare o riconoscere le cose intorno, usa il gesto giro_e_guarda (secondi = durata del giro, normale 60).")
             if (canEscalate) appendLine("serve_claude: true se la domanda richiede conoscenze precise, calcoli, consigli seri, notizie, ragionamenti lunghi o di vedere con la fotocamera; in quel caso testo può essere vuoto. false per saluti, chiacchiere, battute, emozioni e comandi di movimento.")

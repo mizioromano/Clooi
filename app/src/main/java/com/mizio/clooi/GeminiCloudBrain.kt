@@ -44,6 +44,18 @@ class GeminiCloudBrain(private val prefs: Prefs) {
         return parsed
     }
 
+    /** Domanda libera su una foto; json = chiede risposta in JSON. */
+    suspend fun askImage(imgBase64: String, prompt: String, json: Boolean): String {
+        val parts = JSONArray()
+            .put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", imgBase64)))
+            .put(JSONObject().put("text", prompt))
+        val cfg = JSONObject().put("temperature", 0.2).put("maxOutputTokens", 800)
+        if (json) cfg.put("responseMimeType", "application/json")
+        val req = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+            .put("generationConfig", cfg)
+        return call(req).trim()
+    }
+
     /** Elenca gli oggetti in una foto (per il giro di esplorazione). */
     suspend fun listObjects(imgBase64: String): String {
         val parts = JSONArray()

@@ -36,6 +36,8 @@ class MainActivity : ComponentActivity(), Body {
     private lateinit var brain: Brain
     private lateinit var wake: WakeWord
     private val dancer = BeatDancer()
+    private lateinit var maps: MapStore
+    private var mapJob: Job? = null
     private var bpmText = ""
     private var wakeState = ""
     private val tone by lazy { android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 70) }
@@ -94,12 +96,13 @@ class MainActivity : ComponentActivity(), Body {
             listen()
         }
         brain = Brain(prefs, nano, GeminiCloudBrain(prefs), ClaudeBrain(prefs))
+        maps = MapStore(this)
 
         findViewById<ImageButton>(R.id.settings).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
         face.setOnClickListener { if (ears.listening) ears.cancel() else listen() }
-        face.setOnLongClickListener { scoutJob?.cancel(); stopDancing(); robot.stop(); voice.stop(); ears.cancel(); face.expression = Expression.NEUTRAL; true }
+        face.setOnLongClickListener { scoutJob?.cancel(); stopDancing(); mapJob?.cancel(); robot.stop(); voice.stop(); ears.cancel(); face.expression = Expression.NEUTRAL; true }
 
         robot.onStatus = { robotStatus = it; refreshStatus() }
         robot.onEvent = { onRobotEvent(it) }
@@ -200,6 +203,7 @@ class MainActivity : ComponentActivity(), Body {
         thinkingJob?.cancel()
         scoutJob?.cancel()
         stopDancing()
+        if (mapJob?.isActive == true) { mapJob?.cancel(); caption.text = "Mappatura interrotta" }
         voice.stop()
         robot.stop()
         lastActivity = SystemClock.elapsedRealtime()
@@ -227,6 +231,14 @@ class MainActivity : ComponentActivity(), Body {
         val lower = text.lowercase()
         if (lower.contains("fermati") || lower == "stop" || lower.contains("stai fermo")) {
             scoutJob?.cancel(); robot.stop(); ack(); return
+        }
+        if (Regex("\\b(mappa|mappare|mappatura)\\b").containsMatchIn(lower) &&
+            Regex("stanza|camera|cucina|bagno|salotto|soggiorno|studio|qui|questa|casa|fai|fare").containsMatchIn(lower) &&
+            !lower.contains("mostra") && !lower.contains("fammi vedere")) {
+            startMapping(); return
+        }
+        if ((lower.contains("mostra") || lower.contains("fammi vedere") || lower.contains("apri")) && lower.contains("mapp")) {
+            startActivity(Intent(this, MapActivity::class.java)); ack(); return
         }
         if (Regex("\\bball(a|iamo)\\b").containsMatchIn(lower) &&
             Regex("tempo|ritmo|musica|canzone|questa|pezzo").containsMatchIn(lower)) {
@@ -309,6 +321,7 @@ class MainActivity : ComponentActivity(), Body {
     override fun gesture(g: Gesture, seconds: Double?, cm: Double?, deg: Double?) {
         if (g == Gesture.SCOUT) { startScout(seconds); return }
         if (g == Gesture.MUSIC) { startDancing(seconds); return }
+        if (g == Gesture.MAP) { startMapping(); return }
         if (g.movesBase && robot.exploring) robot.stop()
         robot.play(g, seconds, cm, deg)
     }
@@ -354,6 +367,62 @@ class MainActivity : ComponentActivity(), Body {
                     else robot.move(0, side * power, dur, raw = true)
         }
         if (i % 16 == 15) face.expression = listOf(Expression.HAPPY, Expression.LOVE, Expression.SURPRISED).random()
+    }
+
+    // ================= Mappa della stanza =================
+
+    private fun startMapping() {
+        if (mapJob?.isActive == true) return
+        if (!robot.isReady) { say("Per mappare devo avere il corpo collegato.", Expression.SAD); return }
+        if (!brain.canSee) { say("Per riconoscere mobili, porte e finestre mi serve la chiave di Gemini o di Claude.", Expression.SAD); return }
+        val mapper = Mapper(robot, maps, { photo() }, { img, p -> brain.askImageJson(img, p) }) { s -> caption.text = s }
+        mapJob = lifecycleScope.launch {
+            say("Ok, comincio a mappare la stanza. Mi giro e faccio delle foto.", Expression.HAPPY)
+            kotlinx.coroutines.delay(3500)
+            face.expression = Expression.THINKING
+            val m = try { mapper.run() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+            if (m == null) { say("Qualcosa è andato storto durante la mappatura.", Expression.SAD); return@launch }
+            m.name = mapper.guessedRoom.replaceFirstChar { it.uppercase() }.ifEmpty { "Stanza ${maps.all().size + 1}" }
+            maps.save(m)
+            askRoomName(m, mapper.guessedRoom)
+        }
+    }
+
+    /** Alla fine della mappa chiede il nome della stanza e la salva. */
+    private fun askRoomName(m: RoomMap, guess: String) {
+        val hint = if (guess.isNotEmpty()) " Mi sembra un $guess." else ""
+        val summary = "Ho visto ${m.objects.count { it.type == "porta" }} porte, ${m.objects.count { it.type == "finestra" }} finestre e ${m.objects.count { it.type == "mobile" }} mobili."
+        say("Ok, ho terminato! $summary$hint Come si chiama questa stanza?", Expression.HAPPY)
+        // aspetta che finisca di parlare, poi ascolta il nome
+        main.postDelayed(object : Runnable {
+            override fun run() {
+                if (voice.speaking) { main.postDelayed(this, 200); return }
+                wake.pause()
+                listenPending = true
+                main.postDelayed({
+                    listenPending = false
+                    ears.listen(
+                        onStart = { face.expression = Expression.LISTENING; caption.text = "Come si chiama questa stanza?" },
+                        onText = { text ->
+                            val name = cleanRoomName(text)
+                            m.name = name
+                            maps.save(m)
+                            say("Perfetto, ho salvato la mappa: $name.", Expression.HAPPY)
+                        },
+                        onNothing = {
+                            say("Non ho capito, per ora la chiamo ${m.name}. Puoi rinominarla nelle mappe.", Expression.CONFUSED)
+                        }
+                    )
+                }, 300)
+            }
+        }, 500)
+    }
+
+    private fun cleanRoomName(t: String): String {
+        var s = t.trim().lowercase()
+        for (p in listOf("questa è la ", "questa è il ", "questa è ", "si chiama ", "chiamala ", "è la ", "è il ", "è lo ", "la ", "il ", "lo ", "l'"))
+            if (s.startsWith(p)) s = s.removePrefix(p)
+        return s.trim().trimEnd('.', '!').replaceFirstChar { it.uppercase() }.ifEmpty { "Stanza" }
     }
 
     private var scoutJob: Job? = null
@@ -408,7 +477,8 @@ class MainActivity : ComponentActivity(), Body {
         val parts = ArrayList<String>()
         parts += if (robot.isReady) "Il tuo corpo è collegato" else "Il tuo corpo NON è collegato (non puoi muoverti)"
         robot.battery?.let { parts += "batteria del corpo $it%" + if (robot.charging) " (in carica)" else "" }
-        return parts.joinToString(", ") + "."
+        val known = try { maps.summary() } catch (_: Exception) { "" }
+        return parts.joinToString(", ") + "." + if (known.isNotEmpty()) " $known" else ""
     }
 
     // ================= Reazioni ai sensori =================

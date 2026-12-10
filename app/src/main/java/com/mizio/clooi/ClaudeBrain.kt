@@ -21,7 +21,7 @@ class ClaudeBrain(private val prefs: Prefs) {
     private fun tools(): JSONArray = JSONArray()
         .put(JSONObject()
             .put("name", "fai_gesto")
-            .put("description", "Muove il corpo del robot: ruote e testa. Usalo quando ti chiedono di muoverti o per esprimerti col corpo. balla_a_tempo = ascolta la musica col microfono e balla a ritmo finché dura. giro_e_guarda = gira per la stanza fotografando e alla fine elenca le cose riconosciute (dillo brevemente e lascia fare).")
+            .put("description", "Muove il corpo del robot: ruote e testa. Usalo quando ti chiedono di muoverti o per esprimerti col corpo. mappa_stanza = fa la mappa della stanza con foto (porte, finestre, mobili) e alla fine chiede il nome. balla_a_tempo = ascolta la musica col microfono e balla a ritmo finché dura. giro_e_guarda = gira per la stanza fotografando e alla fine elenca le cose riconosciute (dillo brevemente e lascia fare).")
             .put("input_schema", JSONObject().put("type", "object")
                 .put("properties", JSONObject().put("gesto", JSONObject().put("type", "string")
                     .put("enum", JSONArray(Gesture.keys)))
@@ -106,6 +106,16 @@ class ClaudeBrain(private val prefs: Prefs) {
         history.add(JSONObject().put("role", "user").put("content", user))
         history.add(JSONObject().put("role", "assistant").put("content", bot))
         while (history.size > 16) history.removeAt(0)
+    }
+
+    /** Domanda libera su una foto (risposta testuale). */
+    suspend fun askImage(imgBase64: String, prompt: String): String {
+        val msg = JSONArray().put(JSONObject().put("role", "user").put("content", JSONArray()
+            .put(JSONObject().put("type", "image").put("source", JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", imgBase64)))
+            .put(JSONObject().put("type", "text").put("text", prompt))))
+        val res = call("Sei gli occhi di un piccolo robot. Rispondi esattamente nel formato richiesto.", msg, withTools = false)
+        val c = res.getJSONArray("content")
+        return buildString { for (i in 0 until c.length()) append(c.getJSONObject(i).optString("text")) }.trim()
     }
 
     /** Elenca gli oggetti in una foto (per il giro di esplorazione). */
