@@ -470,7 +470,13 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         if (s < 0 && (cliff[2] == 0 || cliff[3] == 0)) s = 0
         if (s != 0 && t == 0) {
             val cmps = prefs.cmPerSec * abs(s) / max(10, prefs.calibSpeed).toDouble()
-            odometerCm += (if (s > 0) 1 else -1) * cmps * 0.05
+            val d = (if (s > 0) 1 else -1) * cmps * 0.05
+            odometerCm += d
+            if (localizedMapId != null) {
+                val h = Math.toRadians(heading)
+                poseX += d * kotlin.math.cos(h)
+                poseY += d * kotlin.math.sin(h)
+            }
         }
         val zero = s == 0 && t == 0
         // Fermo: manda "00 00" ogni 250 ms per tenere viva la connessione.
@@ -609,6 +615,25 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
     fun startHeading() { keepGyro = true; heading = 0.0; gyroStart() }
     fun stopHeading() { keepGyro = false; if (!turning) gyroStop() }
 
+    // ---- Posizione nella mappa (dopo una mappatura o "sei alla partenza") ----
+    @Volatile var poseX = 0.0; private set
+    @Volatile var poseY = 0.0; private set
+    /** Id della mappa in cui sa dove si trova (null = non lo sa). */
+    @Volatile var localizedMapId: String? = null; private set
+
+    /** Da adesso sa dove si trova: (x, y) in cm nella mappa; la direzione è quella del giroscopio. */
+    fun localize(mapId: String, x: Double, y: Double, resetHeading: Boolean = false) {
+        if (resetHeading) startHeading() else { keepGyro = true; gyroStart() }
+        poseX = x; poseY = y
+        localizedMapId = mapId
+    }
+
+    fun forgetPose() {
+        localizedMapId = null
+        keepGyro = false
+        if (!turning) gyroStop()
+    }
+
     /** Contachilometri: cm percorsi in linea retta (avanti +, indietro -), stimati dalla calibrazione. */
     @Volatile var odometerCm = 0.0
     var turning = false; private set
@@ -680,7 +705,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         val top = max(10, min(127, prefs.maxSpeed))
 
         when (g) {
-            Gesture.YES -> { head(c - 60, 0); head(c + 60, 220); head(c - 60, 220); head(c + 60, 220); head(c, 220) }
+            Gesture.YES -> { for (i in 0 until 3) { head(max(0, c - 70), if (i == 0) 0 else 260); head(min(255, c + 70), 260) }; head(c, 260) }
             Gesture.NO -> { drive(0, 60, .2, 0); drive(0, -60, .2, 250); drive(0, 60, .2, 250); drive(0, -60, .2, 250) }
             Gesture.LOOK_AROUND -> { head(c - 80, 0); drive(0, 45, .4, 300); drive(0, -45, .8, 650); drive(0, 45, .4, 1000); head(c + 60, 500); head(c, 500) }
             Gesture.DANCE -> {
@@ -797,6 +822,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         lifted = allZero
         if (allZero && !wasLifted) {
             stop()
+            localizedMapId = null // sollevato: non sa più dove si trova
             onEvent?.invoke(LooiEvent.Lifted)
         } else if (wasLifted && !allZero && cliffOk) {
             onEvent?.invoke(LooiEvent.PutDown)

@@ -50,6 +50,9 @@ class Mapper(
 
     var guessedRoom = ""
         private set
+    /** Dove si trova alla fine della mappatura (cm nella mappa). */
+    var endX = 0.0; private set
+    var endY = 0.0; private set
 
     private var manualHeading = 0.0
     private fun heading() = if (robot.hasGyro) robot.heading else manualHeading
@@ -243,9 +246,9 @@ class Mapper(
                     map.obstacles += Station(px + 30 * cos(b), py + 30 * sin(b))
                 }
             }
+            endX = px; endY = py
         } finally {
             robot.stop()
-            robot.stopHeading()
             robot.setHead(robot.headCenter)
         }
         guessedRoom = votes.maxByOrNull { it.value }?.key ?: ""

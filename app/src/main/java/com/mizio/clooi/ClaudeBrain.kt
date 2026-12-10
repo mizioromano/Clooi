@@ -38,6 +38,12 @@ class ClaudeBrain(private val prefs: Prefs) {
                     .put("enum", JSONArray(Expression.keys))))
                 .put("required", JSONArray().put("espressione"))))
         .put(JSONObject()
+            .put("name", "vai_vicino")
+            .put("description", "Va vicino a una cosa della stanza mappata (finestra, porta, divano, partenza…). Funziona solo se sai dove ti trovi nella mappa.")
+            .put("input_schema", JSONObject().put("type", "object")
+                .put("properties", JSONObject().put("cosa", JSONObject().put("type", "string")))
+                .put("required", JSONArray().put("cosa"))))
+        .put(JSONObject()
             .put("name", "guarda")
             .put("description", "Scatta una foto con la fotocamera frontale (vedi la persona davanti a te e cosa c'è intorno). Usala quando ti chiedono cosa vedi o serve guardare.")
             .put("input_schema", JSONObject().put("type", "object").put("properties", JSONObject())))
@@ -47,7 +53,8 @@ class ClaudeBrain(private val prefs: Prefs) {
             "Adesso è ${Brain.now()}. ${body.statusLine()}\n" +
             "Hai dei tool per muoverti, cambiare faccia e guardare: usali con naturalezza, senza descriverli a parole. " +
             "Alla fine scegli sempre una faccia adatta a quello che dici. " +
-            "Se ti chiedono solo un movimento, esegui il tool e non scrivere nessun testo: il robot fa un bip di conferma."
+            "Se ti chiedono solo un movimento, esegui il tool e non scrivere nessun testo: il robot fa un bip di conferma. " +
+            "Traduci i comandi in movimenti veri: annuisci = gesto si (la testa va su e giù); girati / guarda alle tue spalle = gira_a_destra con gradi 180; vieni qui = avanti 30 cm."
 
         val messages = JSONArray()
         history.forEach { messages.put(it) }
@@ -77,6 +84,11 @@ class ClaudeBrain(private val prefs: Prefs) {
                             "fai_faccia" -> {
                                 val e = Expression.from(input.optString("espressione"))
                                 if (e != null) { lastExpression = e; withContext(Dispatchers.Main) { body.expression(e) }; "fatto" } else "espressione sconosciuta"
+                            }
+                            "vai_vicino" -> {
+                                val target = input.optString("cosa")
+                                val ok = withContext(Dispatchers.Main) { body.goTo(target) }
+                                if (ok) "sto andando (o ho spiegato perché non posso)" else "non conosco \"$target\" nella mappa"
                             }
                             "guarda" -> {
                                 val img = withContext(Dispatchers.Main) { body.photo() }

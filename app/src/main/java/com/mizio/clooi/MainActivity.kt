@@ -102,7 +102,7 @@ class MainActivity : ComponentActivity(), Body {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
         face.setOnClickListener { if (ears.listening) ears.cancel() else listen() }
-        face.setOnLongClickListener { scoutJob?.cancel(); stopDancing(); mapJob?.cancel(); robot.stop(); voice.stop(); ears.cancel(); face.expression = Expression.NEUTRAL; true }
+        face.setOnLongClickListener { scoutJob?.cancel(); stopDancing(); mapJob?.cancel(); navJob?.cancel(); robot.stop(); voice.stop(); ears.cancel(); face.expression = Expression.NEUTRAL; true }
 
         robot.onStatus = { robotStatus = it; refreshStatus() }
         robot.onEvent = { onRobotEvent(it) }
@@ -204,6 +204,7 @@ class MainActivity : ComponentActivity(), Body {
         scoutJob?.cancel()
         stopDancing()
         if (mapJob?.isActive == true) { mapJob?.cancel(); caption.text = "Mappatura interrotta" }
+        navJob?.cancel()
         voice.stop()
         robot.stop()
         lastActivity = SystemClock.elapsedRealtime()
@@ -245,6 +246,8 @@ class MainActivity : ComponentActivity(), Body {
             startDancing(null); return
         }
         if (correction(lower)) return
+        if (localizeCommand(lower)) return
+        if (goToCommand(lower)) return
         if (directMove(lower)) return
         if (lower.contains("dimentica") && lower.contains("conversazione")) {
             brain.forget(); say("Fatto, ho dimenticato tutto. Di cosa parlavamo?", Expression.CONFUSED); return
@@ -256,6 +259,7 @@ class MainActivity : ComponentActivity(), Body {
                 Reply("Ops, il mio cervello ha fatto cilecca. Riprova tra un attimo!", Expression.SAD)
             }
             reply.gesture?.let { gesture(it, reply.seconds, reply.cm, reply.deg) }
+            reply.goTo?.let { if (navigateTo(it)) { reply.expression?.let { e -> face.expression = e }; if (reply.text.isBlank()) return@launch } }
             // Comando eseguito senza niente da dire: solo il bip di conferma.
             if (reply.text.isBlank() && (reply.gesture != null || reply.source == "Claude")) { ack(); reply.expression?.let { face.expression = it }; return@launch }
             say(reply.text, reply.expression ?: Expression.NEUTRAL, reply.source, continueAfter = true)
@@ -278,19 +282,117 @@ class MainActivity : ComponentActivity(), Body {
         return false
     }
 
+    /**
+     * Comandi di movimento tradotti direttamente in movimenti veri, senza IA (veloci e precisi).
+     * Testa: annuisci, scuoti la testa, guarda su/giù. Corpo: girati (alle spalle = 180°), destra/sinistra con angolo,
+     * avanti/indietro con distanza, vieni qui, allontanati, fai un giro, balla, dimenati, saltella, riposa.
+     */
     private fun directMove(t: String): Boolean {
-        val words = t.split(Regex("\\s+")).size
-        if (words > 12) return false
+        if (t.split(Regex("\\s+")).size > 12 || t.contains("?")) return false
         val a = Amount.parse(t)
-        val turnWord = Regex("\\b(gira|girati|svolta|ruota|voltati|vai|fai)\\b").containsMatchIn(t)
+        fun has(vararg w: String) = w.any { Regex("(^|\\W)" + Regex.escape(it) + "($|\\W)").containsMatchIn(t) }
+        val turnVerb = has("gira", "girati", "girarti", "voltati", "svolta", "ruota", "ruotati", "vai", "fai", "spostati")
+        val g: Gesture
+        var sec = a.seconds
+        var cm = a.cm
+        var deg = a.degrees
         when {
-            turnWord && t.contains("destra") -> { robot.play(Gesture.TURN_RIGHT, a.seconds, null, a.degrees); ack(); return true }
-            turnWord && t.contains("sinistra") -> { robot.play(Gesture.TURN_LEFT, a.seconds, null, a.degrees); ack(); return true }
-            Regex("\\b(giro completo|giravolta|piroetta)\\b").containsMatchIn(t) && !t.contains("?") -> { robot.play(Gesture.SPIN, a.seconds, null, a.degrees); ack(); return true }
-            Regex("\\bavanti\\b").containsMatchIn(t) && !t.contains("?") -> { robot.play(Gesture.FORWARD, a.seconds, a.cm, null); ack(); return true }
-            Regex("\\b(indietro|retromarcia)\\b").containsMatchIn(t) && !t.contains("?") -> { robot.play(Gesture.BACK, a.seconds, a.cm, null); ack(); return true }
+            // ---- testa (il LOOI muove la testa solo su e giù)
+            has("annuisci", "annuire", "fai sì", "fai si", "fai di sì", "fai di si", "dimmi di sì", "dimmi di si", "sì con la testa", "si con la testa") -> g = Gesture.YES
+            has("scuoti la testa", "fai no", "fai di no", "dimmi di no", "no con la testa") -> g = Gesture.NO
+            has("alza la testa", "guarda su", "guarda in su", "guarda in alto", "guarda il soffitto", "testa in su") -> g = Gesture.LOOK_UP
+            has("abbassa la testa", "guarda giù", "guarda giu", "guarda in giù", "guarda in basso", "guarda per terra", "testa in giù") -> g = Gesture.LOOK_DOWN
+            has("testa dritta", "raddrizza la testa", "guarda dritto", "guarda avanti") -> g = Gesture.CENTER
+            // ---- girarsi di 180° (alle spalle / dietro)
+            has("girati", "voltati", "gira", "girarti", "ruotati") && has("spalle", "dietro", "indietro", "dall'altra parte", "al contrario") ->
+                { g = Gesture.TURN_RIGHT; if (deg == null && sec == null) deg = 180.0 }
+            has("dietro front", "dietrofront", "fai inversione", "inversione") -> { g = Gesture.TURN_RIGHT; if (deg == null) deg = 180.0 }
+            // ---- giro completo
+            has("fai un giro", "giro completo", "giravolta", "piroetta", "gira su te stesso", "gira su se stesso", "trottola") -> g = Gesture.SPIN
+            // ---- destra / sinistra
+            turnVerb && has("destra", "a dx", "dx") -> g = Gesture.TURN_RIGHT
+            turnVerb && has("sinistra", "a sx", "sx") -> g = Gesture.TURN_LEFT
+            // "girati" da solo = guarda dall'altra parte
+            has("girati", "voltati") && a.degrees == null -> { g = Gesture.TURN_RIGHT; deg = 180.0 }
+            // ---- avvicinarsi / allontanarsi
+            has("vieni qui", "vieni qua", "avvicinati", "vieni da me", "vieni vicino") -> { g = Gesture.FORWARD; if (cm == null && sec == null) cm = 30.0 }
+            has("allontanati", "vai via", "fai spazio", "spostati indietro", "fatti indietro") -> { g = Gesture.BACK; if (cm == null && sec == null) cm = 30.0 }
+            has("avanti", "vai dritto", "dritto") -> g = Gesture.FORWARD
+            has("indietro", "retromarcia") -> g = Gesture.BACK
+            // ---- mosse
+            has("balla", "balletto") -> g = Gesture.DANCE
+            has("dimenati", "scodinzola") -> g = Gesture.WIGGLE
+            has("saltella", "salta", "sei contento") -> g = Gesture.EXCITED
+            has("guardati intorno", "guardati attorno") -> g = Gesture.LOOK_AROUND
+            has("riposa", "riposati", "dormi", "fai la nanna") -> g = Gesture.REST
+            else -> return false
         }
-        return false
+        gesture(g, sec, cm, deg)
+        ack()
+        return true
+    }
+
+    // ================= Andare verso le cose della mappa =================
+
+    private var navJob: Job? = null
+
+    /** La mappa in cui il robot sa dove si trova. */
+    private fun activeMap(): RoomMap? = robot.localizedMapId?.let { id -> maps.all().firstOrNull { it.id == id } }
+
+    /** "Sei alla partenza (della cucina)": da qui riprende a sapere dove si trova. */
+    private fun localizeCommand(t: String): Boolean {
+        if (!t.contains("partenza") || Regex("\\b(vai|torna|portati|raggiungi)\\b").containsMatchIn(t)) return false
+        if (!Regex("\\b(sei|ti trovi|siamo|sono|adesso|ora)\\b").containsMatchIn(t)) return false
+        val all = maps.all()
+        val m = all.firstOrNull { t.contains(it.name.lowercase()) } ?: all.firstOrNull()
+        if (m == null) { say("Non ho ancora nessuna mappa. Dimmi «mappa la stanza».", Expression.CONFUSED); return true }
+        robot.localize(m.id, 0.0, 0.0, resetHeading = true)
+        say("Ok, sono alla partenza di ${m.name}, girato come all'inizio della mappa.", Expression.HAPPY)
+        return true
+    }
+
+    /** "Vai vicino alla finestra", "vai alla porta", "torna alla partenza". */
+    private fun goToCommand(t: String): Boolean {
+        if (!Regex("\\b(vai|va|vieni|avvicinati|portati|raggiungi|spostati|torna|accompagnami|dirigiti)\\b").containsMatchIn(t)) return false
+        if (!Regex("\\b(vicino|verso|davanti|accanto|al|alla|allo|ai|alle|agli|all|dal|dalla|dallo)\\b").containsMatchIn(t)) return false
+        val target = t.replace(Regex("^.*?\\b(vicino|verso|davanti|accanto|al|alla|allo|ai|alle|agli|all|dal|dalla|dallo)\\b\\s*(a|al|alla|allo|ai|alle|all')?\\s*"), "").trim()
+        if (target.isEmpty()) return false
+        return navigateTo(target)
+    }
+
+    /** Cerca la cosa nella mappa attiva (o in quelle salvate) e ci va. false se non sa cos'è. */
+    private fun navigateTo(target: String): Boolean {
+        val t = target.lowercase().trim().removePrefix("l'")
+        val all = maps.all()
+        if (all.isEmpty()) return false
+        val words = t.split(Regex("[^a-zà-ù]+")).filter { it.length >= 3 }
+        fun singular(w: String) = listOf(w, w.dropLast(1) + "a", w.dropLast(1) + "o", w.dropLast(1) + "e")
+        fun matches(o: MapObject) = t.contains(o.name) || o.name.contains(t) ||
+            words.any { w -> singular(w).any { s -> s == o.type || o.name.split(' ').contains(s) } }
+        val isStart = t.contains("partenza") || t.contains("inizio")
+        val active = activeMap()
+        val candidates = (active?.objects ?: all.flatMap { it.objects }).filter { matches(it) }
+        if (candidates.isEmpty() && !isStart) return false
+        if (active == null) {
+            val where = all.firstOrNull { m -> m.objects.any { matches(it) } }?.name ?: all.first().name
+            say("So che è in $where, ma non so dove mi trovo io adesso. Mettimi nel punto dove ho iniziato la mappa, girato come allora, e dimmi «sei alla partenza».", Expression.CONFUSED)
+            return true
+        }
+        val (tx, ty, label) = if (isStart) Triple(0.0, 0.0, "partenza") else {
+            val o = candidates.minBy { kotlin.math.hypot(it.x - robot.poseX, it.y - robot.poseY) }
+            Triple(o.x, o.y, o.name)
+        }
+        navJob?.cancel()
+        ack()
+        navJob = lifecycleScope.launch {
+            face.expression = Expression.THINKING
+            val ok = Navigator(robot) { s -> caption.text = s }.goTo(tx, ty, if (isStart) 10.0 else 45.0)
+            caption.text = ""
+            if (ok) { face.expression = Expression.HAPPY; say("Eccomi vicino a $label!", Expression.HAPPY) }
+            else if (robot.localizedMapId == null) say("Mi hanno sollevato, non so più dove sono.", Expression.CONFUSED)
+            else say("Non riesco ad arrivare a $label, c'è qualcosa in mezzo.", Expression.SAD)
+        }
+        return true
     }
 
     /** Segnale "ricevuto": doppio bip e occhi felici, senza parlare. */
@@ -380,8 +482,10 @@ class MainActivity : ComponentActivity(), Body {
             say("Ok, comincio a mappare la stanza.", Expression.HAPPY)
             kotlinx.coroutines.delay(3500)
             face.expression = Expression.THINKING
-            val m = try { mapper.run() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
-            if (m == null) { say("Qualcosa è andato storto durante la mappatura.", Expression.SAD); return@launch }
+            val m = try { mapper.run() } catch (e: kotlinx.coroutines.CancellationException) { robot.stopHeading(); throw e } catch (_: Exception) { null }
+            if (m == null) { robot.stopHeading(); say("Qualcosa è andato storto durante la mappatura.", Expression.SAD); return@launch }
+            // da adesso sa dove si trova in questa stanza (giroscopio + contachilometri)
+            robot.localize(m.id, mapper.endX, mapper.endY)
             m.name = mapper.guessedRoom.replaceFirstChar { it.uppercase() }.ifEmpty { "Stanza ${maps.all().size + 1}" }
             maps.save(m)
             askRoomName(m, mapper.guessedRoom)
@@ -463,6 +567,8 @@ class MainActivity : ComponentActivity(), Body {
         }
     }
 
+    override fun goTo(target: String): Boolean = navigateTo(target)
+
     override fun expression(e: Expression) { face.expression = e }
 
     override suspend fun photo(): String? {
@@ -477,7 +583,8 @@ class MainActivity : ComponentActivity(), Body {
         val parts = ArrayList<String>()
         parts += if (robot.isReady) "Il tuo corpo è collegato" else "Il tuo corpo NON è collegato (non puoi muoverti)"
         robot.battery?.let { parts += "batteria del corpo $it%" + if (robot.charging) " (in carica)" else "" }
-        val known = try { maps.summary() } catch (_: Exception) { "" }
+        val known = try { maps.summary() } catch (_: Exception) { "" } +
+            (activeMap()?.let { " Adesso sai dove ti trovi nella stanza «${it.name}»: puoi andare vicino alle sue cose col tool vai_vicino." } ?: "")
         return parts.joinToString(", ") + "." + if (known.isNotEmpty()) " $known" else ""
     }
 
