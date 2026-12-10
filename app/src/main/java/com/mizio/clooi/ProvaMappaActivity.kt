@@ -70,6 +70,7 @@ import kotlin.math.tan
 @android.annotation.SuppressLint("MissingPermission")
 @Suppress("DEPRECATION")
 class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
+    companion object { const val MAX_STATIONS = 25 }
 
     private lateinit var robot: LooiBle
     private lateinit var info: TextView
@@ -166,7 +167,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         col.addView(button("▶ Prova 1: quadrato di 1 m e ritorno") { startSquare() })
         col.addView(button("▶ Prova 3: giro panoramico col laser") { startPanorama() })
         col.addView(button("▶ Prova 4: due fermate col laser") { startTwoStations() })
-        col.addView(button("▶ Prova 5: mappa della stanza da solo") { startRoomMap() })
+        col.addView(button("▶ Prova 5: mappa da solo (anche più stanze)") { startRoomMap() })
         col.addView(button("■ Ferma") { stopTest("fermata da te") })
         val heads = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         heads.addView(button("Testa ▲") { setHead(head - 15) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -270,6 +271,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
 
     override fun onDestroy() {
         super.onDestroy()
+        tts?.shutdown()
         main.removeCallbacks(refresh)
         session?.close(); session = null
         camThread?.quitSafely(); camThread = null
@@ -798,18 +800,53 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         return doubleArrayOf(tx, ty, th, err * 100, used.toDouble())
     }
 
-    /** Retromarcia in linea retta finché le ruote (stima a tempo) dicono [cm]; si ferma prima se bloccato. Restituisce i cm a tempo. */
+    /** Ostacolo più vicino (mm) dietro al robot, dalle zone centrali e basse del laser (non il pavimento); null = niente. */
+    private fun nearBehind(): Int? {
+        val g = laser ?: return null
+        var m = Int.MAX_VALUE
+        for (row in 1..6) for (col in 3..6) { val d = g[row * 8 + col]; if (d in 1 until m) m = d }
+        return if (m == Int.MAX_VALUE) null else m
+    }
+
+    /**
+     * Retromarcia in linea retta finché le ruote (stima a tempo) dicono [cm]. Si ferma prima se il laser vede
+     * un ostacolo a meno di 20 cm, se un bordo blocca le ruote, o se il laser dice che non si sta muovendo
+     * (ruote che girano a vuoto contro un ostacolo). Restituisce i cm fatti (laser se affidabile, se no ruote).
+     */
     private suspend fun driveBack(cm: Double): Double {
         val odo0 = robot.odometerCm
+        val c0 = laser?.let { centre(it) }
         var lastOdo = odo0; var lastAt = SystemClock.elapsedRealtime()
+        var why = "ok"
         while (abs(robot.odometerCm - odo0) < cm) {
+            val near = nearBehind()
+            if (near != null && near < 200) { why = "ostacolo dietro a ${near / 10} cm"; break }
             robot.move(-55, 0, 0.3, raw = true)
             delay(100)
             if (abs(robot.odometerCm - lastOdo) > 0.5) { lastOdo = robot.odometerCm; lastAt = SystemClock.elapsedRealtime() }
-            else if (SystemClock.elapsedRealtime() - lastAt > 2500) break      // bordo o ostacolo: si ferma lì
+            else if (SystemClock.elapsedRealtime() - lastAt > 2500) { why = "bordo o sensore di caduta"; break }
+            val odo = abs(robot.odometerCm - odo0)
+            val c = laser?.let { centre(it) }
+            if (odo > 25 && c0 != null && c != null && c0 < 3500 && abs(c0 - c) < 30) { why = "bloccato (il laser non vede avvicinarsi niente)"; break }
         }
         robot.stop()
-        return abs(robot.odometerCm - odo0)
+        delay(300)
+        val odo = abs(robot.odometerCm - odo0)
+        val c1 = laser?.let { centre(it) }
+        val byLaser = if (c0 != null && c1 != null && c0 < 3500) (c0 - c1) / 10.0 else null
+        Trace.log("RETRO chiesti ${cm.toInt()} cm: ruote ${odo.toInt()}, laser ${byLaser?.toInt() ?: "—"} ($why)")
+        return if (byLaser != null && byLaser > -5 && abs(byLaser - odo) < 25) byLaser.coerceAtLeast(0.0) else if (why.startsWith("bloccato")) 0.0 else odo
+    }
+
+    /** Se il laser è "accecato" (un ostacolo appiccicato dietro), si stacca un po' in avanti. */
+    private suspend fun unstick() {
+        val near = nearBehind() ?: return
+        if (near >= 120) return
+        Trace.log("MAPPA ostacolo dietro a ${near / 10} cm: mi stacco in avanti")
+        robot.move(55, 0, 0.6, raw = true)
+        delay(900)
+        robot.stop()
+        delay(300)
     }
 
     /** Spazio libero (m) dalla posizione [x],[y] verso la direzione [b] (gradi), guardando i punti vicini a quella direzione. */
@@ -843,8 +880,10 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 level()
                 robot.startHeading()
                 var px = 0.0; var py = 0.0; var pth = 0.0
-                for (n in 1..8) {
-                    val (local, mm) = scan360("Fermata $n")
+                for (n in 1..MAX_STATIONS) {
+                    Trace.log("MAPPA inizio fermata $n")
+                    unstick()
+                    val (local, mm) = kotlinx.coroutines.withTimeout(150_000) { scan360("Fermata $n") }
                     var err = 0.0
                     if (map.isNotEmpty()) {
                         val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { icp(map, local, doubleArrayOf(px, py, pth)) }
@@ -859,7 +898,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     log.appendLine("Fermata $n: x=${(px * 100).toInt()} y=${(py * 100).toInt()} cm, errore ${"%.1f".format(err)} cm, combaciamento ${"%.0f".format(mm * 100)}%")
                     mapView.showScan(map, emptyList(), stations.map { floatArrayOf(it[0].toFloat(), it[1].toFloat()) })
                     Trace.log("MAPPA fermata $n x=${"%.2f".format(px)} y=${"%.2f".format(py)} th=${"%.1f".format(Math.toDegrees(pth))} err=${"%.1f".format(err)}")
-                    if (n == 8) break
+                    if (n == MAX_STATIONS) { log.appendLine("Raggiunto il massimo di $MAX_STATIONS fermate."); break }
                     // dove andare: direzione con spazio libero, la meta più lontana dalle fermate già fatte
                     var bestB = 0.0; var bestScore = 0.0; var bestGo = 0.0
                     for (k in 0 until 36) {
@@ -879,12 +918,16 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     say("Vado verso un posto nuovo: giro di ${turn.toInt()}° e indietro di ${(bestGo * 100).toInt()} cm…")
                     if (abs(turn) > 3) { robot.turnDegrees(abs(turn), right = turn < 0); waitTurn() }
                     val h2 = robot.heading - Math.toDegrees(pth)
-                    val done = driveBack(bestGo * 100) / 100
+                    val done = kotlinx.coroutines.withTimeout(30_000) { driveBack(bestGo * 100) } / 100
                     val dir = Math.toRadians(h2 + 180)
                     px += done * kotlin.math.cos(dir); py -= done * kotlin.math.sin(dir)
                 }
                 saveLaserMap(stations, map)
-                say("Mappa della stanza finita: ${stations.size} fermate, ${map.size} punti.\n$log\nRosso = pareti e mobili, linea = percorso. Fai una foto dello schermo e premi «Copia i risultati».")
+                speak("Ho finito la mappa: ${stations.size} fermate.")
+                say("Mappa finita: ${stations.size} fermate, ${map.size} punti.\n$log\nRosso = pareti e mobili, linea = percorso. Fai una foto dello schermo e premi «Copia i risultati».")
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                robot.stop(); if (map.isNotEmpty()) saveLaserMap(stations, map)
+                say("Mappa interrotta: una fermata ci ha messo troppo (robot bloccato?). Mappa salvata fin qui.\n$log")
             } catch (e: kotlinx.coroutines.CancellationException) {
                 robot.stop(); if (map.isNotEmpty()) saveLaserMap(stations, map)
                 throw e
@@ -892,6 +935,18 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 robot.stop()
                 if (map.isNotEmpty()) saveLaserMap(stations, map)
                 say("Mappa interrotta: ${e.message}\n$log")
+            }
+        }
+    }
+
+    private var tts: android.speech.tts.TextToSpeech? = null
+    private fun speak(text: String) {
+        val t = tts
+        if (t != null) { t.speak(text, android.speech.tts.TextToSpeech.QUEUE_ADD, null, "clooi"); return }
+        tts = android.speech.tts.TextToSpeech(this) { st ->
+            if (st == android.speech.tts.TextToSpeech.SUCCESS) {
+                tts?.language = java.util.Locale.ITALIAN
+                tts?.speak(text, android.speech.tts.TextToSpeech.QUEUE_ADD, null, "clooi")
             }
         }
     }
