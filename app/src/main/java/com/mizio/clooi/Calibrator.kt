@@ -117,14 +117,14 @@ class Calibrator(
                 turn(30.0, left = true); turns++
                 s = look(2)
             }
-            if (s == null) return "Non trovo il foglio col codice. Mettilo ben illuminato, all'altezza della mia retrocamera, a uno o due metri da me."
+            val found = s ?: return "Non trovo il foglio col codice. Mettilo ben illuminato, all'altezza della mia retrocamera, a uno o due metri da me."
             // 2) si mette dritto verso il marker (retrocamera puntata)
-            turn(abs(s.bearing), left = s.bearing > 0)
-            s = look() ?: return "Ho perso di vista il codice, riproviamo."
+            turn(abs(found.bearing), left = found.bearing > 0)
+            val centered = look() ?: return "Ho perso di vista il codice, riproviamo."
             val oldCm = prefs.cmPerSec
             // 3) distanza: due prove da 40 cm, una verso e una lontano dal marker
             val ratios = ArrayList<Double>()
-            var cur = s
+            var cur: Seen = centered
             for (k in 0 until 2) {
                 val towards = cur.dist > 90
                 status("Prova distanza ${k + 1}/2…")
