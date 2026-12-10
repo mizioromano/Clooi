@@ -237,6 +237,7 @@ class MainActivity : ComponentActivity(), Body {
                 lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
             if (should && !wake.running) { wake.resume(); refreshStatus() }
             else if (!should && wake.running) { wake.pause(); refreshStatus() }
+            robot.floorMode = busyWithBody()
             if (prefs.showHeard) refreshStatus()
             main.postDelayed(this, 400)
         }
@@ -1080,8 +1081,9 @@ class MainActivity : ComponentActivity(), Body {
         watcher.onSmile = { p -> onSmile(p) }
         watcher.onNoFace = { seriousSince = 0L }
         watcher.onBump = {
-            robot.stop() // sempre: anche durante mappa e navigazione (lì se ne accorgono e aggirano)
-            if (mapJob?.isActive != true && navJob?.isActive != true) {
+            // a terra (mappa, navigazione) un sobbalzo — tappeto, soglia — non è un urto: ci pensano laser e controllo di avanzamento
+            if (!robot.floorMode) robot.stop()
+            if (!robot.floorMode && mapJob?.isActive != true && navJob?.isActive != true) {
                 say(listOf("Ahi! Ho urtato qualcosa.", "Ops, c'è qualcosa davanti!").random(), Expression.SURPRISED)
             }
         }

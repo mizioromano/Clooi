@@ -454,10 +454,22 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
     }
 
     private val cliffOk get() = cliff.all { it != 0 }
+
+    /**
+     * A terra (mappa, navigazione): scendendo da un tappeto o passando una soglia i sensori anti-caduta vedono
+     * "vuoto" per un attimo. Qui un bordo vale solo se dura più di 0,4 s; sul tavolo invece vale subito.
+     */
+    @Volatile var floorMode = false
+    private var cliffBadSince = 0L
+    private val cliffDanger: Boolean
+        get() = !cliffOk && (!floorMode || SystemClock.elapsedRealtime() - cliffBadSince > 400)
+    private val rearDanger: Boolean
+        get() = (cliff[2] == 0 || cliff[3] == 0) && (!floorMode || SystemClock.elapsedRealtime() - cliffBadSince > 400)
+
     private val frontBlocked: Boolean
         get() {
             val near = SystemClock.elapsedRealtime() - frontDistanceAt < 600 && (prefs.frontBrake && (frontDistance?.let { it in 1..44 } ?: false))
-            return !cliffOk || near
+            return cliffDanger || near
         }
 
     private fun tick() {
@@ -468,7 +480,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         var t = turn
         if (lifted) { s = 0; t = 0 }
         if (s > 0 && frontBlocked) s = 0
-        if (s < 0 && (cliff[2] == 0 || cliff[3] == 0)) s = 0
+        if (s < 0 && rearDanger) s = 0
         if (s != 0 && t == 0) {
             val cmps = prefs.cmPerSec * abs(s) / max(10, prefs.calibSpeed).toDouble()
             val d = (if (s > 0) 1 else -1) * cmps * 0.05
@@ -847,20 +859,40 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         }
     }
 
+    private var allZeroSince = 0L
+
     private fun updateCliff(c: IntArray) {
         val wasOk = cliffOk
         val wasLifted = lifted
         val moving = SystemClock.elapsedRealtime() < motionDeadline
         cliff = c
+        val now = SystemClock.elapsedRealtime()
+        if (!cliffOk) { if (cliffBadSince == 0L) cliffBadSince = now } else cliffBadSince = 0L
         val allZero = c.all { it == 0 }
-        lifted = allZero
         if (allZero && !wasLifted) {
+            if (floorMode) {
+                // a terra: "sollevato" solo se dura più di mezzo secondo (non per un gradino o il bordo del tappeto)
+                if (allZeroSince == 0L) {
+                    allZeroSince = now
+                    main.postDelayed({
+                        if (allZeroSince != 0L && cliff.all { it == 0 } && !lifted) {
+                            lifted = true; stop(); localizedMapId = null; onEvent?.invoke(LooiEvent.Lifted)
+                        }
+                    }, 550)
+                }
+                return
+            }
+            lifted = true
             stop()
             localizedMapId = null // sollevato: non sa più dove si trova
             onEvent?.invoke(LooiEvent.Lifted)
-        } else if (wasLifted && !allZero && cliffOk) {
+            return
+        }
+        if (!allZero) allZeroSince = 0L
+        if (wasLifted && !allZero) lifted = false
+        if (wasLifted && !allZero && cliffOk) {
             onEvent?.invoke(LooiEvent.PutDown)
-        } else if (!allZero && !cliffOk && wasOk && moving) {
+        } else if (!allZero && !cliffOk && wasOk && moving && !floorMode) {
             if (speed > 0) speed = 0
             if (!exploring) onEvent?.invoke(LooiEvent.Edge)
         }

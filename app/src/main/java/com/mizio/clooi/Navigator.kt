@@ -50,7 +50,22 @@ class Navigator(
         val odo0 = robot.odometerCm
         robot.play(if (rear) Gesture.BACK else Gesture.FORWARD, null, cm, null)
         waitStill()
-        return abs(robot.odometerCm - odo0)
+        var moved = abs(robot.odometerCm - odo0)
+        if (moved < cm * 0.5) {
+            // bordo del tappeto o soglia: una spinta più forte prima di dire che è bloccato
+            val o1 = robot.odometerCm
+            robot.move(if (rear) -95 else 95, 0, 0.6, raw = true)
+            waitStill()
+            moved += abs(robot.odometerCm - o1)
+            if (moved < cm * 0.5) {
+                val rest = cm - moved
+                val o2 = robot.odometerCm
+                robot.play(if (rear) Gesture.BACK else Gesture.FORWARD, null, rest, null)
+                waitStill()
+                moved += abs(robot.odometerCm - o2)
+            }
+        }
+        return moved
     }
 
     /** true se è arrivato a [stopAt] cm dall'obiettivo. */
