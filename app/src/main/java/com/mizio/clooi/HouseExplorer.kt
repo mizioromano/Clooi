@@ -331,7 +331,9 @@ class HouseExplorer(
             // se la porta è in un'altra stanza già fatta, ci va passando dalle porte conosciute
             if (next.roomId != current.id) {
                 if (!travel(current.id, next.roomId)) {
-                    if (askHelp("Mi sono perso tornando indietro. Portami in ${rooms.firstOrNull { it.id == next.roomId }?.name ?: "quella stanza"} e dimmi «fatto».")) .not()) { reason = "aiuto"; break }
+                    val where = rooms.firstOrNull { it.id == next.roomId }?.name ?: "quella stanza"
+                    val helped = askHelp("Mi sono perso tornando indietro. Portami in $where e dimmi «fatto».")
+                    if (!helped) { reason = "aiuto"; break }
                     robot.localize(next.roomId, robot.poseX, robot.poseY)
                 }
                 current = rooms.firstOrNull { it.id == next.roomId } ?: current
