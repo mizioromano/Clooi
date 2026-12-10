@@ -22,7 +22,7 @@ import kotlin.math.sin
 class Mapper(
     private val robot: LooiBle,
     private val store: MapStore,
-    private val frame: suspend () -> String?,             // fotogramma dal video della retrocamera
+    private val camFrame: suspend (back: Boolean) -> String?, // fotogramma dal video (posteriore o frontale)
     private val distanceAhead: suspend () -> Double?,     // distanza al centro (messa a fuoco), cm
     private val vision: suspend (imgs: List<Pair<String, String>>, prompt: String) -> String,
     private val status: (String) -> Unit
@@ -58,8 +58,10 @@ class Mapper(
 
     private var manualHeading = 0.0
     private fun heading() = if (robot.hasGyro) robot.heading else manualHeading
-    /** Direzione in cui guarda la retrocamera (opposta alla faccia). */
-    private fun camHeading() = heading() + 180.0
+    private var useRear = true
+    private suspend fun frame() = camFrame(useRear)
+    /** Direzione in cui guarda la fotocamera usata (la posteriore è opposta alla faccia). */
+    private fun camHeading() = heading() + if (useRear) 180.0 else 0.0
 
     private suspend fun waitStill(timeoutMs: Long = 20_000) {
         delay(150)
@@ -159,9 +161,11 @@ class Mapper(
         val votes = HashMap<String, Int>()
         robot.stop()
         if (resetHeading) robot.startHeading()
-        status("Inclino la testa per la retrocamera…")
+        status("Inclino la testa…")
         delay(300)
-        levelRearCamera()
+        val (_, tilt) = sweepHead(robot)
+        useRear = abs(tilt) < 0.3 || tilt < 0
+        Trace.log("MAPPA STANZA con fotocamera ${if (useRear) "posteriore" else "frontale"}")
         if (resetHeading) manualHeading = 0.0
         var px = startX
         var py = startY
@@ -233,13 +237,13 @@ class Mapper(
                 var done = 0.0
                 var blocked = false
                 while (done < want - 5) {
-                    val ahead = try { distanceAhead() } catch (_: Exception) { null }
+                    val ahead = if (useRear) try { distanceAhead() } catch (_: Exception) { null } else null
                     if (ahead != null && ahead < 45) { blocked = true; break }
                     val step = min(40.0, want - done)
                     val odo0 = robot.odometerCm
-                    robot.play(Gesture.BACK, null, step, null)
+                    robot.play(if (useRear) Gesture.BACK else Gesture.FORWARD, null, step, null)
                     waitStill(10_000)
-                    val moved = (odo0 - robot.odometerCm).coerceAtLeast(0.0)
+                    val moved = abs(odo0 - robot.odometerCm)
                     val b = Math.toRadians(camHeading())
                     px += moved * cos(b)
                     py += moved * sin(b)

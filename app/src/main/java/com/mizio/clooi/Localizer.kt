@@ -9,6 +9,25 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.sin
 
+/**
+ * Prova tutta l'escursione della testa e restituisce (posizione testa, inclinazione) più vicina all'orizzontale.
+ * inclinazione 0 = telefono dritto (le fotocamere guardano in orizzontale); >0 = schermo rivolto in su
+ * (retrocamera verso il pavimento, frontale verso il soffitto).
+ */
+suspend fun sweepHead(robot: LooiBle): Pair<Int, Double> {
+    var best = robot.headCenter to 9.0
+    val seen = ArrayList<String>()
+    for (h in listOf(0, 64, 128, 192, 255)) {
+        robot.setHead(h); delay(900)
+        val z = robot.screenTilt
+        seen += "$h→${"%.2f".format(z)}"
+        if (abs(z) < abs(best.second)) best = h to z
+    }
+    Trace.log("TESTA escursione: ${seen.joinToString("  ")} → migliore ${best.first} (${"%.2f".format(best.second)})")
+    robot.setHead(best.first); delay(600)
+    return best
+}
+
 /** Inclina la testa finché la retrocamera è orizzontale (o appena verso l'alto), col sensore di gravità. */
 suspend fun levelRearCamera(robot: LooiBle) {
     val target = -0.03
@@ -45,7 +64,7 @@ suspend fun levelRearCamera(robot: LooiBle) {
 class Localizer(
     private val robot: LooiBle,
     private val store: MapStore,
-    private val frame: suspend () -> String?,
+    private val camFrame: suspend (back: Boolean) -> String?,
     private val distanceAhead: suspend () -> Double?,
     private val vision: suspend (imgs: List<Pair<String, String>>, prompt: String) -> String,
     private val status: (String) -> Unit
@@ -60,15 +79,18 @@ class Localizer(
         delay(350)
     }
 
+    private var useRear = true
+    private suspend fun frame() = camFrame(useRear)
+
     /** Si guarda intorno e restituisce le osservazioni (direzioni nel sistema del giroscopio attuale). */
     private suspend fun look(names: List<String>): List<Obs> {
         val shots = ArrayList<Triple<Double, String, Double?>>()
         for (k in 0 until 8) {
             status("Mi guardo intorno ${k + 1}/8…")
             delay(250)
-            val camH = robot.heading + 180.0
+            val camH = robot.heading + if (useRear) 180.0 else 0.0
             val img = frame()
-            val af = try { distanceAhead() } catch (_: Exception) { null }
+            val af = if (useRear) try { distanceAhead() } catch (_: Exception) { null } else null
             if (img != null) shots += Triple(camH, img, af)
             robot.turnDegrees(45.0, right = false)
             waitStill()
@@ -178,7 +200,9 @@ class Localizer(
         robot.stop()
         if (!keepHeading) robot.startHeading()
         status("Inclino la testa…")
-        levelRearCamera(robot)
+        val (_, tilt) = sweepHead(robot)
+        useRear = abs(tilt) < 0.3 || tilt < 0
+        Trace.log("ORIENTAMENTO con fotocamera ${if (useRear) "posteriore" else "frontale"}")
         val obs = try { look(names) } finally { robot.stop(); robot.setHead(robot.headCenter) }
         val res = maps.mapNotNull { solve(obs, it) }.filter { it.score >= minScore }.maxByOrNull { it.score }
             ?: run { if (!keepHeading) robot.stopHeading(); return null }

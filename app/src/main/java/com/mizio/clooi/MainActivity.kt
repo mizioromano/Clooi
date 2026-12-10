@@ -532,7 +532,7 @@ class MainActivity : ComponentActivity(), Body {
                 if (destRoom.houseId == null || destRoom.houseId != house) {
                     say("${destRoom.name} è in un'altra mappa: non so come arrivarci da qui.", Expression.CONFUSED); return@launch
                 }
-                val ex = HouseExplorer(robot, maps, { newMapper() }, { newLocalizer() }, { eyes.focusDistanceCm() }, { eyes.grabFrame(back = true) }, { img, p -> brain.askImageJson(img, p) }, { s -> caption.text = s }, { }, { m -> askHelp(m) }, { imgs, p -> brain.askImagesJson(imgs, p) }, { q -> askAndListen(q) })
+                val ex = HouseExplorer(robot, maps, { newMapper() }, { newLocalizer() }, { eyes.focusDistanceCm() }, { b -> eyes.grabFrame(back = b) }, { img, p -> brain.askImageJson(img, p) }, { s -> caption.text = s }, { }, { m -> askHelp(m) }, { imgs, p -> brain.askImagesJson(imgs, p) }, { q -> askAndListen(q) })
                 if (!ex.travel(here.id, destRoom.id)) { say("Non riesco ad arrivare in ${destRoom.name}.", Expression.SAD); return@launch }
             }
             val ok = Navigator(robot, { s -> caption.text = s }, { eyes.focusDistanceCm() }).goTo(tx, ty, stopAt)
@@ -642,10 +642,10 @@ class MainActivity : ComponentActivity(), Body {
         }
     }
 
-    private fun newLocalizer() = Localizer(robot, maps, { eyes.grabFrame(back = true) }, { eyes.focusDistanceCm() },
+    private fun newLocalizer() = Localizer(robot, maps, { b -> eyes.grabFrame(back = b) }, { eyes.focusDistanceCm() },
         { imgs, p -> brain.askImagesJson(imgs, p) }) { s -> caption.text = s }
 
-    private fun newMapper() = Mapper(robot, maps, { eyes.grabFrame(back = true) }, { eyes.focusDistanceCm() },
+    private fun newMapper() = Mapper(robot, maps, { b -> eyes.grabFrame(back = b) }, { eyes.focusDistanceCm() },
         { imgs, p -> brain.askImagesJson(imgs, p) }) { s -> caption.text = s }
 
     /** Mappa tutta la casa da solo, passando per le porte aperte. */
@@ -657,7 +657,7 @@ class MainActivity : ComponentActivity(), Body {
             say("Ok, mappo tutta la casa! Mettimi al centro della prima stanza e lasciate le porte aperte. Per fermarmi chiamami.", Expression.HAPPY)
             kotlinx.coroutines.delay(4500)
             face.expression = Expression.THINKING
-            val ex = HouseExplorer(robot, maps, { newMapper() }, { newLocalizer() }, { eyes.focusDistanceCm() }, { eyes.grabFrame(back = true) }, { img, p -> brain.askImageJson(img, p) }, { s -> caption.text = s }, { s -> if (!voice.speaking) voice.speak(s) }, { m -> askHelp(m) }, { imgs, p -> brain.askImagesJson(imgs, p) }, { q -> askAndListen(q) })
+            val ex = HouseExplorer(robot, maps, { newMapper() }, { newLocalizer() }, { eyes.focusDistanceCm() }, { b -> eyes.grabFrame(back = b) }, { img, p -> brain.askImageJson(img, p) }, { s -> caption.text = s }, { s -> if (!voice.speaking) voice.speak(s) }, { m -> askHelp(m) }, { imgs, p -> brain.askImagesJson(imgs, p) }, { q -> askAndListen(q) })
             val rooms = try { ex.run() } catch (e: kotlinx.coroutines.CancellationException) { robot.stop(); throw e } catch (_: Exception) { ex.rooms }
             caption.text = ""
             if (rooms.isEmpty()) { say("Non sono riuscito a mappare niente.", Expression.SAD); return@launch }

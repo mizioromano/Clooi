@@ -23,7 +23,7 @@ class HouseExplorer(
     private val newMapper: () -> Mapper,
     private val newLocalizer: () -> Localizer,
     private val distanceAhead: suspend () -> Double?,
-    private val rearFrame: suspend () -> String?,
+    private val camFrame: suspend (back: Boolean) -> String?,
     private val visionOne: suspend (img: String, prompt: String) -> String,
     private val status: (String) -> Unit,
     private val say: (String) -> Unit,
@@ -45,6 +45,15 @@ class HouseExplorer(
         return rooms.firstOrNull { val r = normRoom(it.name); r == n || r.startsWith(n) || n.startsWith(r) }
     }
     private val nav = Navigator(robot, status, distanceAhead)
+
+    /**
+     * Quale fotocamera usare. Sul LOOI il telefono è inclinato all'indietro: se la testa non riesce a raddrizzarlo
+     * la retrocamera guarda il pavimento (inutile), mentre la frontale guarda un po' in alto ma vede pareti,
+     * porte, finestre e mobili. Si decide misurando l'inclinazione vera.
+     */
+    private var useRear = true
+    private suspend fun rearFrame(): String? = camFrame(useRear)
+    private val camOffset get() = if (useRear) 180.0 else 0.0
 
     var rooms = ArrayList<RoomMap>(); private set
     var reason = ""; private set
@@ -168,7 +177,7 @@ class HouseExplorer(
     }
 
     private fun scanPrompt(n: Int) = """
-        Sei gli occhi di un piccolo robot alto 15 cm, appoggiato a terra, che fa la mappa della casa.
+        Sei gli occhi di un piccolo robot alto 15 cm, appoggiato a terra, che fa la mappa della casa (la fotocamera può guardare un po' verso l'alto).
         Ti mando $n foto prese girandosi di 90 gradi alla volta, ognuna preceduta da "Foto N". Rispondi SOLO con JSON:
         {"stanza":"cucina","foto":[{"n":1,"spazio_libero_cm":200,"oggetti":[{"nome":"tavolo","tipo":"mobile","x":-0.3,"distanza_cm":180}]}]}
         - spazio_libero_cm: distanza dal robot al muro o al mobile che ha dritto davanti, a livello del pavimento.
@@ -187,9 +196,9 @@ class HouseExplorer(
             status("$label: foto ${k + 1}/4")
             Trace.log("SCANSIONE $label foto ${k + 1}/4 heading=${robot.heading.toInt()}")
             delay(400)
-            val h = robot.heading + 180.0
+            val h = robot.heading + camOffset
             val img = rearFrame()
-            val af = try { distanceAhead() } catch (_: Exception) { null }
+            val af = if (useRear) try { distanceAhead() } catch (_: Exception) { null } else null
             if (img != null) shots += Shot(h, img, af)
             robot.turnDegrees(90.0, right = false); waitStill()
         }
@@ -291,7 +300,11 @@ class HouseExplorer(
         val usedDoors = ArrayList<Pair<Double, Double>>() // porte già attraversate o scartate
         robot.startHeading()
         robot.localize("tmp", 0.0, 0.0, resetHeading = false)
-        levelRearCamera(robot)
+        val (head, tilt) = sweepHead(robot)
+        // |inclinazione| < 0,3 ≈ entro 17°: la retrocamera vede davanti a sé; altrimenti guarda il pavimento
+        useRear = abs(tilt) < 0.3 || tilt < 0
+        nav.rearMode = useRear
+        Trace.log("FOTOCAMERA per la mappa: ${if (useRear) "POSTERIORE (retromarcia)" else "FRONTALE (in avanti, la posteriore guarderebbe il pavimento)"} testa=$head inclinazione=${"%.2f".format(tilt)}")
         var photoN = 0
 
         /** Scansione completa da 4 foto al centro: crea la mappa della stanza. */

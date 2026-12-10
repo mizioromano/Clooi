@@ -18,7 +18,9 @@ class Navigator(
     private val status: (String) -> Unit,
     private val distanceAhead: (suspend () -> Double?)? = null
 ) {
-    private val rear get() = distanceAhead != null
+    /** true = viaggia in retromarcia con la retrocamera e il laser; false = in avanti con la frontale. */
+    var rearMode = distanceAhead != null
+    private val rear get() = rearMode && distanceAhead != null
 
     private suspend fun waitStill(timeoutMs: Long = 15_000) {
         delay(150)
@@ -43,7 +45,7 @@ class Navigator(
     }
 
     /** Spazio libero misurato davanti alla retrocamera (null = non si sa). */
-    suspend fun freeAhead(): Double? = try { distanceAhead?.invoke() } catch (_: Exception) { null }
+    suspend fun freeAhead(): Double? = if (!rear) null else try { distanceAhead?.invoke() } catch (_: Exception) { null }
 
     /** Avanza di [cm] nella direzione in cui guarda (retromarcia se usa la retrocamera). Restituisce i cm fatti. */
     suspend fun advance(cm: Double): Double {
