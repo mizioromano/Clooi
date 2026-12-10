@@ -232,6 +232,7 @@ class MainActivity : ComponentActivity(), Body {
             Regex("tempo|ritmo|musica|canzone|questa|pezzo").containsMatchIn(lower)) {
             startDancing(null); return
         }
+        if (correction(lower)) return
         if (directMove(lower)) return
         if (lower.contains("dimentica") && lower.contains("conversazione")) {
             brain.forget(); say("Fatto, ho dimenticato tutto. Di cosa parlavamo?", Expression.CONFUSED); return
@@ -253,6 +254,18 @@ class MainActivity : ComponentActivity(), Body {
      * Comandi di movimento semplici eseguiti subito, senza chiedere all'IA (più veloci e precisi):
      * "gira a destra", "girati a sinistra di 90 gradi", "vai avanti per 5 secondi", "torna indietro".
      */
+    /**
+     * Correzione a voce dopo un movimento: "hai fatto 21 centimetri", "sei andato solo 30 cm",
+     * "hai girato di 60 gradi". Aggiusta la calibrazione in proporzione.
+     */
+    private fun correction(t: String): Boolean {
+        if (!Regex("\\b(hai fatto|hai percorso|sei andato|hai girato|ti sei girato|sei arrivato|solo|invece)\\b").containsMatchIn(t)) return false
+        val a = Amount.parse(t)
+        a.cm?.let { if (robot.correctDistance(it)) { say("Grazie, ho corretto le mie misure!", Expression.HAPPY); return true } }
+        a.degrees?.let { if (robot.correctTurn(it)) { say("Grazie, ho corretto i miei giri!", Expression.HAPPY); return true } }
+        return false
+    }
+
     private fun directMove(t: String): Boolean {
         val words = t.split(Regex("\\s+")).size
         if (words > 12) return false

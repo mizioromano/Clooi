@@ -94,7 +94,7 @@ class Prefs(ctx: Context) {
 
     /** Calibrazione distanza: centimetri al secondo misurati alla velocità calibSpeed. */
     var cmPerSec: Float
-        get() = sp.getFloat("cmPerSec", 30f)
+        get() = sp.getFloat("cmPerSec", 12.6f)
         set(v) = sp.edit().putFloat("cmPerSec", v).apply()
     var calibSpeed: Int
         get() = sp.getInt("calibSpeed", 100)

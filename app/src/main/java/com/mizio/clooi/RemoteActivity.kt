@@ -75,6 +75,13 @@ class RemoteActivity : ComponentActivity() {
         row3.addView(btn("📏 Calibra distanza") { calibrateDistance() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row3.addView(btn("🧭 Calibra rotazione") { calibrateTurn() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         mid.addView(row3)
+        mid.addView(btn("✏️ Correggi l'ultima distanza/rotazione") {
+            when {
+                robot.lastCmRequest != null -> askNumber("Correggi distanza", "Avevi chiesto ${robot.lastCmRequest!!.toInt()} cm. Quanti ne ha fatti davvero?") { robot.correctDistance(it) }
+                robot.lastDegRequest != null -> askNumber("Correggi rotazione", "Avevi chiesto ${robot.lastDegRequest!!.toInt()}°. Di quanti gradi ha girato davvero?") { robot.correctTurn(it) }
+                else -> (it as Button).text = "Prima fagli fare un movimento con distanza o angolo"
+            }
+        })
         mid.addView(btn("Turbo sperimentale FF02: ${onOff(prefs.turbo)}") { prefs.turbo = !prefs.turbo; (it as Button).text = "Turbo sperimentale FF02: ${onOff(prefs.turbo)}" })
         root.addView(mid, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.6f))
 

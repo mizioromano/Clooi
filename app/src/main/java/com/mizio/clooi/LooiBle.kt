@@ -515,7 +515,33 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
     /**
      * seconds: durata; cm: distanza (avanti/indietro); deg: angolo (giri). Se non c'è niente, durata predefinita.
      */
+    /** Ultima distanza/angolo richiesti, per poterli correggere ("hai fatto solo 21 cm"). */
+    var lastCmRequest: Double? = null; private set
+    var lastDegRequest: Double? = null; private set
+
+    /** Corregge la calibrazione: chiesti [requested] cm, fatti davvero [actual]. */
+    fun correctDistance(actual: Double): Boolean {
+        val req = lastCmRequest ?: return false
+        if (actual <= 0) return false
+        prefs.cmPerSec = (prefs.cmPerSec * actual / req).toFloat().coerceIn(1f, 200f)
+        lastCmRequest = null
+        return true
+    }
+
+    fun correctTurn(actual: Double): Boolean {
+        val req = lastDegRequest ?: return false
+        if (actual <= 0) return false
+        prefs.degPerSec = (prefs.degPerSec * actual / req).toFloat().coerceIn(5f, 1000f)
+        lastDegRequest = null
+        return true
+    }
+
     fun play(g: Gesture, seconds: Double? = null, cm: Double? = null, deg: Double? = null) {
+        if (seconds == null) {
+            if (cm != null && (g == Gesture.FORWARD || g == Gesture.BACK)) lastCmRequest = cm
+            if (g == Gesture.TURN_LEFT || g == Gesture.TURN_RIGHT || g == Gesture.SPIN)
+                lastDegRequest = deg ?: if (g == Gesture.SPIN) 360.0 else 90.0
+        }
         if (!isReady) return
         stop()
         val token = gestureToken
