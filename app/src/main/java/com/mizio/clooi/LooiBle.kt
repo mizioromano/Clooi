@@ -441,6 +441,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         override fun run() {
             if (!isReady) return
             tick()
+            heldHead?.let { if (++headTick % 6 == 0) write("fed1", byteArrayOf(it.toByte()), withResponse = false) }
             main.postDelayed(this, 50)
         }
     }
@@ -531,8 +532,31 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
     /** 0 = testa in su, 255 = in giù. */
     fun setHead(v: Int) {
         Trace.log("TESTA → $v")
-        write("fed1", byteArrayOf(max(0, min(255, v)).toByte()), withResponse = true)
+        lastHead = max(0, min(255, v))
+        write("fed1", byteArrayOf(lastHead.toByte()), withResponse = false)
     }
+
+    @Volatile private var lastHead = 135
+    /** Testa "bloccata" su una posizione: il battito la rimanda ogni 0,3 s finché non si rilascia (null). */
+    @Volatile var heldHead: Int? = null; private set
+    private var headTick = 0
+
+    /** Porta la testa a [v] a piccoli passi (come trascinando il cursore) e la tiene lì. */
+    suspend fun holdHead(v: Int) {
+        val target = max(0, min(255, v))
+        Trace.log("TESTA tenuta → $target (da $lastHead)")
+        var cur = lastHead
+        while (cur != target) {
+            cur = if (target > cur) min(target, cur + 12) else max(target, cur - 12)
+            write("fed1", byteArrayOf(cur.toByte()), withResponse = false)
+            kotlinx.coroutines.delay(50)
+        }
+        lastHead = target
+        heldHead = target
+        kotlinx.coroutines.delay(800)
+    }
+
+    fun releaseHead() { heldHead = null }
 
     fun setLight(level: Int) = write("fed2", byteArrayOf(max(0, min(255, level)).toByte()))
 

@@ -634,6 +634,7 @@ class MainActivity : ComponentActivity(), Body {
             face.expression = Expression.THINKING
             val m = try { mapper.run() } catch (e: kotlinx.coroutines.CancellationException) { robot.stopHeading(); throw e } catch (_: Exception) { null }
             if (m == null) { robot.stopHeading(); say("Qualcosa è andato storto durante la mappatura.", Expression.SAD); return@launch }
+            robot.releaseHead()
             robot.setHead(robot.headCenter)
             // da adesso sa dove si trova in questa stanza (giroscopio + contachilometri)
             robot.localize(m.id, mapper.endX, mapper.endY)
@@ -641,6 +642,7 @@ class MainActivity : ComponentActivity(), Body {
             maps.save(m)
             askRoomName(m, mapper.guessedRoom)
         }
+        mapJob?.invokeOnCompletion { robot.releaseHead() }
     }
 
     private fun newLocalizer() = Localizer(robot, maps, { b -> eyes.grabFrame(back = b) }, { eyes.focusDistanceCm() },
@@ -674,6 +676,7 @@ class MainActivity : ComponentActivity(), Body {
             val doorInfo = ""
             say("Ho finito di esplorare! Ho mappato ${rooms.size} ${if (rooms.size == 1) "stanza" else "stanze"}: ${rooms.joinToString(", ") { it.name }}.$why$doorInfo I nomi li puoi cambiare nelle mappe.", Expression.HAPPY)
         }
+        mapJob?.invokeOnCompletion { robot.releaseHead() }
     }
 
     /** Alla fine della mappa chiede il nome della stanza e la salva. */

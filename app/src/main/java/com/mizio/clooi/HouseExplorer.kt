@@ -166,6 +166,7 @@ class HouseExplorer(
             nav.goTo(0.0, 0.0, 15.0)
         }
         robot.stop()
+        robot.releaseHead()
         robot.setHead(robot.headCenter)
         Trace.log("CASA finita: stanze=${rooms.size} motivo=$reason")
         return rooms

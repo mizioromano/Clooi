@@ -110,8 +110,7 @@ class Mapper(
      */
     /** Abbassa la testa in avanti (retrocamera) e aspetta che sia ferma: due comandi per sicurezza. */
     private suspend fun lowerHead() {
-        robot.setHead(MAP_HEAD); delay(600)
-        robot.setHead(MAP_HEAD); delay(900)
+        robot.holdHead(MAP_HEAD)
         Trace.log("MAPPA: testa abbassata ($MAP_HEAD) prima della scansione")
     }
 
