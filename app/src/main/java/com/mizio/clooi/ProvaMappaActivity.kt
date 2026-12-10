@@ -947,7 +947,9 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
      * Porte viste da una fermata: due "stipiti" vicini (settori con un punto) con in mezzo, per 5–50°, solo cose
      * molto più lontane (o niente), e una larghezza tra gli stipiti di 60–130 cm. Restituisce il centro di ogni porta.
      */
-    private fun findDoors(pts: List<FloatArray>, ox: Double, oy: Double): List<FloatArray> {
+    private fun findDoors(pts: List<FloatArray>, ox: Double, oy: Double, all: List<FloatArray> = pts): List<FloatArray> {
+        // c'è un punto (di qualunque fermata) entro 15 cm da (x, y)?
+        fun wallAt(x: Double, y: Double) = all.any { hypot(it[0] - x, it[1] - y) < 0.15 }
         val (r, at) = fineProfile(pts, ox, oy)
         val out = ArrayList<FloatArray>()
         for (l in 0 until 72) {
@@ -956,11 +958,16 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             for (len in 1..10) {
                 val rk = (l + len + 1) % 72
                 val gap = (1..len).map { r[(l + it) % 72] }
-                if (gap.any { it < r[l] + 0.4 }) break                    // il varco si chiude: niente porta da qui
+                if (gap.any { it < r[l] + 1.0 }) break                    // dietro il varco deve esserci almeno 1 m in più
                 val pr = at[rk] ?: continue
-                if (r[rk] > 3.5 || gap.any { it < r[rk] + 0.4 }) continue
+                if (r[rk] > 3.5 || gap.any { it < r[rk] + 1.0 }) continue
                 val w = hypot((pl[0] - pr[0]).toDouble(), (pl[1] - pr[1]).toDouble())
-                if (w in 0.6..1.3) { out += floatArrayOf((pl[0] + pr[0]) / 2, (pl[1] + pr[1]) / 2, w.toFloat()); break }
+                if (w !in 0.65..1.1) continue
+                // una porta sta in un muro: oltre ciascuno stipite, sulla stessa linea, il muro continua (30 e 50 cm più in là)
+                val ux = (pr[0] - pl[0]) / w; val uy = (pr[1] - pl[1]) / w
+                val leftWall = wallAt(pl[0] - 0.3 * ux, pl[1] - 0.3 * uy) && wallAt(pl[0] - 0.5 * ux, pl[1] - 0.5 * uy)
+                val rightWall = wallAt(pr[0] + 0.3 * ux, pr[1] + 0.3 * uy) && wallAt(pr[0] + 0.5 * ux, pr[1] + 0.5 * uy)
+                if (leftWall && rightWall) { out += floatArrayOf((pl[0] + pr[0]) / 2, (pl[1] + pr[1]) / 2, w.toFloat()); break }
             }
         }
         return out
@@ -1041,12 +1048,12 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     if (n == 1) rooms += Room(px, py, roomProfile(world, px, py))   // la stanza di partenza (per «solo questa stanza»)
                     log.appendLine("Fermata $n: x=${(px * 100).toInt()} y=${(py * 100).toInt()} cm, errore ${"%.1f".format(err)} cm, combaciamento ${"%.0f".format(mm * 100)}%")
                     mapView.showScan(map, emptyList(), stations.map { floatArrayOf(it[0].toFloat(), it[1].toFloat()) })
-                    val dn = findDoors(world, px, py); val on = findMiddleObstacles(world, px, py)
+                    val dn = findDoors(world, px, py, map); val on = findMiddleObstacles(world, px, py)
                     doorsSeen += dn; obstSeen += on
                     val doors = merge(doorsSeen, 0.5); val obst = merge(obstSeen, 0.5)
                     val labels = ArrayList<TopView.Label>()
                     stations.forEachIndexed { i, st -> labels += TopView.Label(st[0].toFloat(), st[1].toFloat(), "${i + 1}", Color.parseColor("#7CFC7C")) }
-                    doors.forEach { labels += TopView.Label(it[0], it[1], "porta" + if (it[2] > 1f) " ×${it[2].toInt()}" else "", Color.parseColor("#FFD54F")) }
+                    doors.forEach { labels += TopView.Label(it[0], it[1], if (it[2] > 1f) "porta ×${it[2].toInt()}" else "porta?", Color.parseColor("#FFD54F")) }
                     obst.forEach { labels += TopView.Label(it[0], it[1], "ostacolo", Color.parseColor("#4FA8FF")) }
                     mapView.setLabels(labels)
                     Trace.log("MAPPA fermata $n porte viste ${dn.joinToString(" ") { "(${(it[0] * 100).toInt()},${(it[1] * 100).toInt()} larga ${(it[2] * 100).toInt()})" }} ostacoli ${on.size}; in tutto porte ${doors.size}, ostacoli ${obst.size}")
