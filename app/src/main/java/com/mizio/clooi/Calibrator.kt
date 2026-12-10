@@ -138,23 +138,38 @@ class Calibrator(
                 if (abs(after.bearing) > 4) { turn(abs(after.bearing), left = after.bearing > 0); cur = look() ?: break } else cur = after
             }
             if (ratios.isNotEmpty()) prefs.cmPerSec = (prefs.cmPerSec * ratios.average()).toFloat().coerceIn(1f, 200f)
-            // 4) giri: 25° a destra, poi controlla quanto si è spostato il codice
+            // 4) giri: un giro completo a sinistra e uno a destra; il codice deve tornare esattamente al centro.
+            //    Lo spostamento del codice dice di quanti gradi ha sbagliato su 360 (misura molto precisa).
             var turnMsg = ""
-            val b0 = look()
-            if (b0 != null && robot.hasGyro) {
-                status("Prova rotazione…")
-                val scale0 = prefs.gyroScale
-                turn(25.0, left = false)
-                val b1 = look()
-                val gyroDeg = robot.lastTurnMeasured
-                if (b1 != null && gyroDeg != null) {
-                    val real = abs(b1.bearing - b0.bearing)
-                    if (real in 12.0..40.0) {
-                        prefs.gyroScale = (scale0 * (gyroDeg / real)).toFloat().coerceIn(0.5f, 2f)
-                        turnMsg = " I giri erano precisi entro ${abs(gyroDeg - real).toInt()} gradi."
+            if (robot.hasGyro) {
+                val errs = ArrayList<Double>()
+                for (left in listOf(true, false)) {
+                    val b0 = look() ?: break
+                    status("Prova giro completo ${if (left) "a sinistra" else "a destra"}…")
+                    turn(360.0, left = left)
+                    val b1 = look() ?: break
+                    val gyroDeg = robot.lastTurnMeasured ?: break
+                    // a sinistra: se gira meno del giusto il codice resta a sinistra (b positivo)
+                    val real = if (left) 360.0 - (b1.bearing - b0.bearing) else 360.0 + (b1.bearing - b0.bearing)
+                    if (real in 300.0..420.0) {
+                        errs += real - 360.0
+                        // il giroscopio ha misurato gyroDeg (in gradi "suoi") ma il giro vero era real
+                        prefs.gyroScale = (prefs.gyroScale * (gyroDeg / real)).toFloat().coerceIn(0.5f, 2f)
+                    }
+                    // rimette il codice al centro prima della prova successiva
+                    val b2 = look()
+                    if (b2 != null && abs(b2.bearing) > 2) turn(abs(b2.bearing), left = b2.bearing > 0)
+                }
+                // verifica finale: 4 giri da 90°
+                val v0 = look()
+                if (v0 != null) {
+                    repeat(4) { turn(90.0, left = true) }
+                    val v1 = look()
+                    if (v1 != null) {
+                        val e = abs(v1.bearing - v0.bearing)
+                        turnMsg = " Giri: errore iniziale ${errs.map { abs(it).toInt() }.maxOrNull() ?: 0} gradi su un giro completo, dopo la calibrazione ${e.toInt()} gradi dopo quattro quarti di giro."
                     }
                 }
-                turn(25.0, left = true)
             }
             val cmMsg = if (ratios.isNotEmpty()) "Faccio ${"%.1f".format(prefs.cmPerSec)} centimetri al secondo (prima pensavo ${"%.1f".format(oldCm)})."
                         else "Non sono riuscito a misurare le distanze."

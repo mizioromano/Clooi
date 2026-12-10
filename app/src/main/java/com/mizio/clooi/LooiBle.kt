@@ -654,37 +654,67 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         if (!isReady) return
         stop()
         val token = gestureToken
-        val target = abs(deg) * prefs.gyroScale
+        val target = abs(deg) * prefs.gyroScale          // in unità del giroscopio
         val sign = if (right) -1 else 1
         turning = true
         gyroStart()
         val startMs = SystemClock.elapsedRealtime()
-        val timeoutMs = (target / 20.0 * 1000).toLong() + 4000 // anche se gira piano (20°/s) non resta bloccato
+        val timeoutMs = (target / 15.0 * 1000).toLong() + 6000
+        var phase = 0              // 0 = giro principale, 1 = assestamento, 2 = correzione fine
+        var yawSign = 0            // verso in cui il giroscopio vede girare questo comando
+        var boost = 0              // potenza in più se è "inchiodato" (attrito, tappeto)
+        var lastProgress = 0.0
+        var lastProgressAt = startMs
+        var settleUntil = 0L
+        var corrections = 0
+        var stoppedAt = 0.0
         main.postDelayed(object : Runnable {
             override fun run() {
                 if (gestureToken != token || !isReady) { turning = false; gyroStop(); return }
-                val done = abs(yaw)
-                val remaining = target - done - prefs.turnOvershoot
-                if (remaining <= 0 || SystemClock.elapsedRealtime() - startMs > timeoutMs) {
-                    speed = 0; turn = 0; motionDeadline = 0
-                    val stoppedAt = done
-                    // dopo lo stop misura quanto "scivola" per migliorare la prossima volta
-                    main.postDelayed({
-                        val total = abs(yaw)
-                        lastTurnMeasured = total / prefs.gyroScale
-                        val slide = (total - stoppedAt).coerceIn(0.0, 40.0)
-                        prefs.turnOvershoot = (prefs.turnOvershoot * 0.6f + slide.toFloat() * 0.4f)
-                        turning = false
-                        gyroStop()
-                    }, 500)
-                    return
+                val now = SystemClock.elapsedRealtime()
+                if (yawSign == 0 && abs(yaw) > 3) yawSign = if (yaw > 0) 1 else -1
+                val progress = if (yawSign == 0) abs(yaw) else yaw * yawSign   // quanto ha girato nel verso giusto
+                when (phase) {
+                    0 -> {
+                        val remaining = target - progress - prefs.turnOvershoot
+                        if (remaining <= 0 || now - startMs > timeoutMs) {
+                            speed = 0; turn = 0; motionDeadline = 0
+                            stoppedAt = progress
+                            phase = 1; settleUntil = now + 400
+                        } else {
+                            // se non avanza per 300 ms aumenta la potenza (si era inchiodato)
+                            if (progress - lastProgress > 0.8) { lastProgress = progress; lastProgressAt = now; if (boost > 0) boost -= 1 }
+                            else if (now - lastProgressAt > 300) { boost = (boost + 8).coerceAtMost(50); lastProgressAt = now }
+                            val base = when {
+                                remaining < 15 -> (TURN_POWER * 0.8).toInt()
+                                remaining < 50 -> TURN_POWER
+                                else -> (TURN_POWER * 1.4).toInt()
+                            }
+                            move(0, sign * (base + boost).coerceAtMost(110), 0.2, raw = true)
+                        }
+                    }
+                    1 -> if (now >= settleUntil) {
+                        if (corrections == 0) {
+                            // impara quanto "scivola" dopo lo stop
+                            val slide = (progress - stoppedAt).coerceIn(0.0, 40.0)
+                            prefs.turnOvershoot = (prefs.turnOvershoot * 0.6f + slide.toFloat() * 0.4f)
+                        }
+                        val err = target - progress   // >0 manca ancora, <0 è andato oltre
+                        if (abs(err) <= 1.5 * prefs.gyroScale || corrections >= 5 || yawSign == 0) {
+                            lastTurnMeasured = progress / prefs.gyroScale
+                            turning = false
+                            gyroStop()
+                            return
+                        }
+                        // correzione fine: un colpetto nel verso giusto (all'indietro se è andato oltre)
+                        corrections++
+                        val dir = if (err > 0) sign else -sign
+                        val p = (34 + abs(err) * 1.5).toInt().coerceIn(34, 60)
+                        move(0, dir * p, (0.06 + abs(err) / 120.0).coerceAtMost(0.25), raw = true)
+                        phase = 2; settleUntil = now + 450
+                    }
+                    2 -> if (now >= settleUntil) { phase = 1; settleUntil = now }
                 }
-                val power = when {
-                    remaining < 20 -> (TURN_POWER * 0.75).toInt()
-                    remaining < 60 -> TURN_POWER
-                    else -> (TURN_POWER * 1.4).toInt()
-                }
-                move(0, sign * power, 0.2, raw = true)
                 main.postDelayed(this, 20)
             }
         }, 60)
