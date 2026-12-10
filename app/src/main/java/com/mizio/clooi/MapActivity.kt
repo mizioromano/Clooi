@@ -118,7 +118,7 @@ class MapView(ctx: Context, private val onTap: (MapObject) -> Unit) : View(ctx) 
     private var cy = 0f
 
     private fun colorOf(type: String) = when (type) {
-        "porta" -> Color.parseColor("#FFB347")
+        "porta", "passaggio" -> Color.parseColor("#FFB347")
         "finestra" -> Color.parseColor("#6EC6FF")
         "mobile" -> Color.parseColor("#B388FF")
         "elettrodomestico" -> Color.parseColor("#FFD54F")

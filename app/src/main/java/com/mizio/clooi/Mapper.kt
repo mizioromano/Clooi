@@ -41,7 +41,9 @@ class Mapper(
             Per ogni foto:
             - spazio_libero_cm: quanta strada libera c'è dritto davanti (a livello del pavimento, per un robot alto 15 cm) prima di urtare qualcosa o cadere da un bordo.
             - oggetti: solo cose ben riconoscibili (al massimo 6 per foto), nomi brevi in italiano.
-              tipo: mobile, porta, finestra, elettrodomestico, persona, animale, altro. Porte e finestre sono importanti.
+              tipo: mobile, porta, passaggio, finestra, elettrodomestico, persona, animale, altro.
+              MOLTO IMPORTANTE: segnala ogni porta (aperta o chiusa) e ogni "passaggio" (apertura senza porta, arco, corridoio,
+              varco verso un'altra stanza), anche se lontano o visto di sbieco; per una porta aperta scrivi nel nome "porta aperta".
               x: posizione orizzontale nella foto da -1 (bordo sinistro) a 1 (bordo destro). distanza_cm: stima dal robot.
             Se lo stesso oggetto compare in più foto, mettilo in ognuna con la sua x.
             stanza: che tipo di stanza sembra ("" se non si capisce).

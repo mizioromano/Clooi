@@ -2,6 +2,7 @@ package com.mizio.clooi
 
 import android.os.SystemClock
 import kotlinx.coroutines.delay
+import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -21,6 +22,8 @@ class HouseExplorer(
     private val newMapper: () -> Mapper,
     private val newLocalizer: () -> Localizer,
     private val distanceAhead: suspend () -> Double?,
+    private val rearFrame: suspend () -> String?,
+    private val visionOne: suspend (img: String, prompt: String) -> String,
     private val status: (String) -> Unit,
     private val say: (String) -> Unit
 ) {
@@ -28,6 +31,10 @@ class HouseExplorer(
 
     var rooms = ArrayList<RoomMap>(); private set
     var reason = ""; private set
+    /** Resoconto delle porte (per spiegare cosa è successo). */
+    var doorsFound = 0; private set
+    var doorsCrossed = 0; private set
+    val doorProblems = ArrayList<String>()
 
     private data class Crossing(val doorX: Double, val doorY: Double, val fromId: String, val toId: String)
 
@@ -40,30 +47,73 @@ class HouseExplorer(
         delay(300)
     }
 
+    private val DOOR_PROMPT = """
+        Sei gli occhi di un piccolo robot alto 15 cm che vuole passare da una porta o da un passaggio verso un'altra stanza.
+        Guarda la foto e rispondi SOLO con JSON:
+        {"visibile":true,"aperta":true,"x":0.1,"distanza_cm":150}
+        visibile: c'è una porta o un passaggio verso un'altra stanza in questa foto?
+        aperta: si può passare (porta aperta o varco libero a livello del pavimento)?
+        x: posizione orizzontale del centro del varco da -1 (bordo sinistro) a 1 (bordo destro).
+        distanza_cm: stima della distanza del varco.
+    """.trimIndent()
+
+    private data class DoorView(val visible: Boolean, val open: Boolean, val x: Double, val dist: Double)
+
+    private suspend fun lookDoor(): DoorView? {
+        val img = rearFrame() ?: return null
+        val raw = try { visionOne(img, DOOR_PROMPT) } catch (_: Exception) { return null }
+        val j = try { JSONObject(raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) } catch (_: Exception) { return null }
+        return DoorView(j.optBoolean("visibile"), j.optBoolean("aperta", true),
+            j.optDouble("x", 0.0).let { if (it.isNaN()) 0.0 else it.coerceIn(-1.0, 1.0) },
+            j.optDouble("distanza_cm", 150.0).let { if (it.isNaN()) 150.0 else it.coerceIn(20.0, 800.0) })
+    }
+
     /**
-     * Passa la porta: si mette 40 cm prima, punta la retrocamera attraverso la porta, controlla col laser
-     * che sia aperta (spazio libero), poi la attraversa in retromarcia a tratti.
+     * Passa la porta guardandola: si gira verso dove la mappa dice che c'è, la cerca con la retrocamera
+     * (se non la vede gira un po' a destra e sinistra), si allinea, si avvicina a tratti ricontrollando,
+     * e quando è vicino la attraversa in retromarcia controllando lo spazio col laser.
      */
     private suspend fun crossDoor(room: RoomMap, dx: Double, dy: Double): Boolean {
-        val (cx, cy) = store.center(room)
-        var ang = Math.toDegrees(atan2(dy - cy, dx - cx))
-        if (hypot(dx - cx, dy - cy) < 30) ang = Math.toDegrees(atan2(dy - robot.poseY, dx - robot.poseX))
-        val bx = dx - 40 * cos(Math.toRadians(ang))
-        val by = dy - 40 * sin(Math.toRadians(ang))
-        status("Vado verso la porta…")
-        if (!nav.goTo(bx, by, 12.0)) return false
-        nav.face(ang)
-        val free = nav.freeAhead()
-        if (free != null && free < 90) { status("La porta sembra chiusa o c'è qualcosa davanti"); return false }
+        val bearing0 = Math.toDegrees(atan2(dy - robot.poseY, dx - robot.poseX))
+        nav.face(bearing0)
+        var close = false
+        var misses = 0
+        var scan = 0
+        val scanAngles = listOf(25.0, -50.0, 75.0, -100.0)
+        repeat(8) {
+            if (close) return@repeat
+            status("Cerco la porta…")
+            val v = lookDoor()
+            if (v == null || !v.visible) {
+                misses++
+                if (scan >= scanAngles.size) { doorProblems += "non ho più visto una porta"; return false }
+                val a = scanAngles[scan++]
+                robot.turnDegrees(abs(a), right = a < 0); waitStill()
+                return@repeat
+            }
+            if (!v.open) { doorProblems += "una porta era chiusa"; return false }
+            // allinea la retrocamera al centro del varco
+            val turn = v.x * Mapper.HALF_FOV
+            if (abs(turn) > 4) { robot.turnDegrees(abs(turn), right = turn > 0); waitStill() }
+            if (v.dist < 70) { close = true; return@repeat }
+            status("Mi avvicino alla porta…")
+            val free = nav.freeAhead()
+            val step = minOf(v.dist - 50, 60.0, (free ?: 999.0) - 30)
+            if (step < 10) { close = true; return@repeat }
+            val moved = nav.advance(step)
+            if (moved < step * 0.4) { doorProblems += "qualcosa mi bloccava prima della porta"; return false }
+        }
+        if (!close) { doorProblems += "non sono riuscito ad avvicinarmi alla porta"; return false }
         status("Passo la porta…")
         var done = 0.0
-        while (done < 110) {
+        while (done < 120) {
             val f = nav.freeAhead()
-            if (f != null && f < 45) break
-            val moved = nav.advance(minOf(40.0, 115 - done))
-            if (moved < 15) break // soglia o ostacolo
+            if (f != null && f < 35) break
+            val moved = nav.advance(minOf(40.0, 125 - done))
+            if (moved < 12) break // soglia o ostacolo
             done += moved
         }
+        if (done <= 70) doorProblems += "non sono riuscito a superare la soglia (forse troppo alta)"
         return done > 70
     }
 
@@ -128,13 +178,15 @@ class HouseExplorer(
             // porte di questa stanza non ancora passate (né fallite)
             fun known(x: Double, y: Double) = crossings.any { hypot(it.doorX - x, it.doorY - y) < 90 } ||
                 failedDoors.any { hypot(it.first - x, it.second - y) < 60 }
-            val doors = current.objects.filter { it.type == "porta" && !known(it.x, it.y) }
+            val doors = current.objects.filter { (it.type == "porta" || it.type == "passaggio") && !it.name.contains("chiusa") && !known(it.x, it.y) }
                 .sortedBy { hypot(it.x - robot.poseX, it.y - robot.poseY) }
 
             if (doors.isNotEmpty() && rooms.size < maxRooms) {
                 val d = doors.first()
+                doorsFound++
                 say("Vado a vedere cosa c'è oltre questa porta.")
                 if (crossDoor(current, d.x, d.y)) {
+                    doorsCrossed++
                     val prev = current
                     // è una stanza che conosco già? Mi oriento prima di mapparla (corregge anche gli errori accumulati)
                     status("Dove sono capitato?")
