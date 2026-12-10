@@ -151,6 +151,7 @@ class MainActivity : ComponentActivity(), Body {
         hideBars()
         refreshStatus()
         if (started && !nano.available && !nanoChecking) checkNano()
+        wake.refreshIfTrained()
         if (started && prefs.pendingCalibration) { prefs.pendingCalibration = false; main.postDelayed({ startCalibration() }, 800) }
     }
 
@@ -371,8 +372,7 @@ class MainActivity : ComponentActivity(), Body {
         if (!quiet) say("Mi guardo intorno per capire dove sono…", Expression.THINKING)
         kotlinx.coroutines.delay(if (quiet) 300 else 2500)
         val res = try {
-            Localizer(robot, maps, { eyes.grabFrame(back = true) }, { eyes.focusDistanceCm() },
-                { imgs, p -> brain.askImagesJson(imgs, p) }) { s -> caption.text = s }.run()
+            newLocalizer().run()
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
         caption.text = ""
         if (res == null) return false
@@ -464,10 +464,10 @@ class MainActivity : ComponentActivity(), Body {
                 if (destRoom.houseId == null || destRoom.houseId != house) {
                     say("${destRoom.name} è in un'altra mappa: non so come arrivarci da qui.", Expression.CONFUSED); return@launch
                 }
-                val ex = HouseExplorer(robot, maps, { newMapper() }, { s -> caption.text = s }) { }
+                val ex = HouseExplorer(robot, maps, { newMapper() }, { newLocalizer() }, { eyes.focusDistanceCm() }, { s -> caption.text = s }) { }
                 if (!ex.travel(here.id, destRoom.id)) { say("Non riesco ad arrivare in ${destRoom.name}.", Expression.SAD); return@launch }
             }
-            val ok = Navigator(robot) { s -> caption.text = s }.goTo(tx, ty, stopAt)
+            val ok = Navigator(robot, { s -> caption.text = s }, { eyes.focusDistanceCm() }).goTo(tx, ty, stopAt)
             caption.text = ""
             if (ok) { face.expression = Expression.HAPPY; say("Eccomi vicino a $label!", Expression.HAPPY) }
             else if (robot.localizedMapId == null) say("Mi hanno sollevato: dimmi di nuovo dove andare e mi riorienterò.", Expression.CONFUSED)
@@ -574,6 +574,9 @@ class MainActivity : ComponentActivity(), Body {
         }
     }
 
+    private fun newLocalizer() = Localizer(robot, maps, { eyes.grabFrame(back = true) }, { eyes.focusDistanceCm() },
+        { imgs, p -> brain.askImagesJson(imgs, p) }) { s -> caption.text = s }
+
     private fun newMapper() = Mapper(robot, maps, { eyes.grabFrame(back = true) }, { eyes.focusDistanceCm() },
         { imgs, p -> brain.askImagesJson(imgs, p) }) { s -> caption.text = s }
 
@@ -586,7 +589,7 @@ class MainActivity : ComponentActivity(), Body {
             say("Ok, esploro tutta la casa! Lasciate le porte aperte. Per fermarmi chiamami.", Expression.HAPPY)
             kotlinx.coroutines.delay(4500)
             face.expression = Expression.THINKING
-            val ex = HouseExplorer(robot, maps, { newMapper() }, { s -> caption.text = s }) { s -> if (!voice.speaking) voice.speak(s) }
+            val ex = HouseExplorer(robot, maps, { newMapper() }, { newLocalizer() }, { eyes.focusDistanceCm() }, { s -> caption.text = s }) { s -> if (!voice.speaking) voice.speak(s) }
             val rooms = try { ex.run() } catch (e: kotlinx.coroutines.CancellationException) { robot.stop(); throw e } catch (_: Exception) { ex.rooms }
             caption.text = ""
             if (rooms.isEmpty()) { say("Non sono riuscito a mappare niente.", Expression.SAD); return@launch }
@@ -719,8 +722,8 @@ class MainActivity : ComponentActivity(), Body {
         }
         watcher.onArrival = { img -> greetArrival(img) }
         watcher.onBump = {
+            robot.stop() // sempre: anche durante mappa e navigazione (lì se ne accorgono e aggirano)
             if (mapJob?.isActive != true && navJob?.isActive != true) {
-                robot.stop()
                 say(listOf("Ahi! Ho urtato qualcosa.", "Ops, c'è qualcosa davanti!").random(), Expression.SURPRISED)
             }
         }

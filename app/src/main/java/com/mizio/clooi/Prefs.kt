@@ -67,6 +67,12 @@ class Prefs(ctx: Context) {
         get() = sp.getInt("wakeSens", 3)
         set(v) = sp.edit().putInt("wakeSens", v).apply()
 
+    /** Come la tua voce suona al riconoscitore quando dici il nome (imparato con l'addestramento). */
+    var wakeVariants: Set<String>
+        get() = sp.getStringSet("wakeVariants", emptySet()) ?: emptySet()
+        set(v) = sp.edit().putStringSet("wakeVariants", v).putInt("wakeVersion", wakeVersion + 1).apply()
+    val wakeVersion: Int get() = sp.getInt("wakeVersion", 0)
+
     /** Mostra in basso le parole che l'orecchio sente (per regolare la sensibilità). */
     var showHeard: Boolean
         get() = sp.getBoolean("showHeard", false)

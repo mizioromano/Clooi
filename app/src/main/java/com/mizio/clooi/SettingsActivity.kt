@@ -95,6 +95,7 @@ class SettingsActivity : ComponentActivity() {
 
         section("Comportamento")
         switch("Sempre in ascolto della parola «${prefs.robotName}» (funziona senza internet)", prefs.wakeWordOn) { prefs.wakeWordOn = it }
+        button("🎙️ Addestra la parola di attivazione (consigliato)") { startActivity(android.content.Intent(this, TrainWakeActivity::class.java)) }
         slider("Amplificazione microfono (parola di attivazione)", 10, 60, (prefs.micGain * 10).toInt(), { "×%.1f".format(it / 10f) }) { prefs.micGain = it / 10f }
         slider("Sensibilità al nome (1 bassa · 3 alta)", 1, 3, prefs.wakeSensitivity, { "$it" }) { prefs.wakeSensitivity = it }
         switch("Mostra in basso cosa sente l'orecchio (per le prove)", prefs.showHeard) { prefs.showHeard = it }

@@ -48,6 +48,11 @@
             android:theme="@style/Theme.Looi.Face" />
 
         <activity
+            android:name=".TrainWakeActivity"
+            android:exported="false"
+            android:label="Addestramento" />
+
+        <activity
             android:name=".MapActivity"
             android:exported="false"
             android:label="Mappe" />

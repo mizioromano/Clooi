@@ -43,11 +43,38 @@ class WakeWord(private val ctx: Context, private val prefs: Prefs) {
         StorageService.unpack(ctx, "model-it", "model",
             { m ->
                 model = m
-                recognizer = Recognizer(m, 16000f)
+                recognizer = makeRecognizer(m)
+                loadedVersion = prefs.wakeVersion
                 ready = true
                 onState?.invoke("pronto")
             },
             { e -> onState?.invoke("errore modello: ${e.message}") })
+    }
+
+    private var loadedVersion = -1
+
+    /**
+     * Se c'è un addestramento, il riconoscitore ascolta SOLO le varianti imparate dalla tua voce
+     * (più "[unk]" per tutto il resto): così le riconosce molto più spesso.
+     */
+    private fun makeRecognizer(m: Model): Recognizer {
+        val learned = prefs.wakeVariants
+        if (learned.isNotEmpty()) {
+            val g = org.json.JSONArray()
+            learned.forEach { g.put(it) }
+            g.put("[unk]")
+            try { return Recognizer(m, 16000f, g.toString()) } catch (_: Exception) {}
+        }
+        return Recognizer(m, 16000f)
+    }
+
+    /** Dopo un nuovo addestramento ricrea il riconoscitore. */
+    fun refreshIfTrained() {
+        val m = model ?: return
+        if (loadedVersion == prefs.wakeVersion) return
+        pause()
+        synchronized(lock) { recognizer?.close(); recognizer = makeRecognizer(m) }
+        loadedVersion = prefs.wakeVersion
     }
 
     /** Accende l'ascolto continuo. */
@@ -141,6 +168,9 @@ class WakeWord(private val ctx: Context, private val prefs: Prefs) {
         // anche coppie di parole attaccate ("clo i" → "cloi")
         val candidates = tokens + tokens.zipWithNext { a, b -> a + b }
         val sens = prefs.wakeSensitivity
+        // varianti imparate con l'addestramento (anche di più parole)
+        val joined = text.lowercase().replace("[unk]", "").replace(Regex("[^a-zà-ù ]"), "").replace(Regex("\\s+"), " ").trim()
+        if (prefs.wakeVariants.any { v -> v.isNotBlank() && (joined == v || joined.contains(v)) }) return true
         return candidates.any { w ->
             w == name || CLOOI_LIKE.matches(w) ||
                 (sens >= 2 && (w in SIMILAR || (w.length in 3..7 && distance(w, name) <= 1))) ||

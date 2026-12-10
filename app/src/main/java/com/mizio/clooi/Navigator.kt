@@ -8,10 +8,17 @@ import kotlin.math.hypot
 import kotlin.math.min
 
 /**
- * Porta il robot vicino a un punto della mappa: si gira verso l'obiettivo (giroscopio), avanza a tratti
- * ricalcolando la rotta; se un ostacolo o un bordo lo ferma, prova ad aggirarlo di lato.
+ * Porta il robot vicino a un punto della mappa.
+ * Se c'è la misura di distanza della retrocamera (laser della messa a fuoco) viaggia in RETROMARCIA,
+ * con la retrocamera puntata dove va: prima di ogni tratto misura quanto spazio libero c'è e non va
+ * mai oltre; se un ostacolo, un bordo o un urto lo fermano, arretra, si scansa e riprova.
  */
-class Navigator(private val robot: LooiBle, private val status: (String) -> Unit) {
+class Navigator(
+    private val robot: LooiBle,
+    private val status: (String) -> Unit,
+    private val distanceAhead: (suspend () -> Double?)? = null
+) {
+    private val rear get() = distanceAhead != null
 
     private suspend fun waitStill(timeoutMs: Long = 15_000) {
         delay(150)
@@ -28,35 +35,54 @@ class Navigator(private val robot: LooiBle, private val status: (String) -> Unit
 
     private fun norm180(a: Double): Double { var x = a % 360; if (x > 180) x -= 360; if (x < -180) x += 360; return x }
 
+    /** Gira in modo da "guardare" (con la retrocamera se c'è) nella direzione [bearing]. */
+    suspend fun face(bearing: Double) {
+        val want = if (rear) bearing + 180 else bearing
+        val diff = norm180(want - robot.heading)
+        turn(abs(diff), right = diff < 0)
+    }
+
+    /** Spazio libero misurato davanti alla retrocamera (null = non si sa). */
+    suspend fun freeAhead(): Double? = try { distanceAhead?.invoke() } catch (_: Exception) { null }
+
+    /** Avanza di [cm] nella direzione in cui guarda (retromarcia se usa la retrocamera). Restituisce i cm fatti. */
+    suspend fun advance(cm: Double): Double {
+        val odo0 = robot.odometerCm
+        robot.play(if (rear) Gesture.BACK else Gesture.FORWARD, null, cm, null)
+        waitStill()
+        return abs(robot.odometerCm - odo0)
+    }
+
     /** true se è arrivato a [stopAt] cm dall'obiettivo. */
     suspend fun goTo(tx: Double, ty: Double, stopAt: Double = 40.0): Boolean {
         var blockedTimes = 0
         var side = 1
-        repeat(25) {
+        repeat(30) {
             if (robot.localizedMapId == null) return false
             val dx = tx - robot.poseX
             val dy = ty - robot.poseY
             val dist = hypot(dx, dy)
             if (dist <= stopAt + 8) return true
             val bearing = Math.toDegrees(atan2(dy, dx))
-            val diff = norm180(bearing - robot.heading)
             status("Vado: mancano ${(dist - stopAt).toInt()} cm")
-            turn(abs(diff), right = diff < 0)
-            val seg = min(dist - stopAt, 60.0)
-            val odo0 = robot.odometerCm
-            robot.play(Gesture.FORWARD, null, seg, null)
-            waitStill()
-            val moved = robot.odometerCm - odo0
-            if (moved < seg * 0.5) {
-                // bloccato: si scansa di lato e riprova
+            face(bearing)
+            var seg = min(dist - stopAt, 40.0)
+            val free = freeAhead()
+            if (free != null) seg = min(seg, free - 35)
+            var blocked = seg < 10
+            if (!blocked) {
+                val moved = advance(seg)
+                blocked = moved < seg * 0.5
+            }
+            if (blocked) {
                 blockedTimes++
-                if (blockedTimes > 4) return false
+                if (blockedTimes > 5) return false
                 status("C'è qualcosa davanti, provo ad aggirarlo…")
-                val o1 = robot.odometerCm
-                robot.play(Gesture.BACK, null, 15.0, null); waitStill()
-                turn(60.0, right = side < 0)
-                robot.play(Gesture.FORWARD, null, 30.0, null); waitStill()
-                if (robot.odometerCm - o1 < 5) side = -side
+                // arretra un po', si gira di lato e avanza dove c'è spazio
+                robot.play(if (rear) Gesture.FORWARD else Gesture.BACK, null, 12.0, null); waitStill()
+                turn(55.0, right = side < 0)
+                val f2 = freeAhead()
+                if (f2 == null || f2 > 70) advance(30.0)
                 side = -side
             }
         }

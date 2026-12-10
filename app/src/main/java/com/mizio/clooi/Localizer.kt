@@ -161,16 +161,21 @@ class Localizer(
     }
 
     /** Si orienta in tutte le stanze mappate e sceglie quella che combacia meglio. */
-    suspend fun run(): Result? {
-        val maps = store.all()
+    /**
+     * [houseId]: cerca solo tra le stanze di questa casa. [keepHeading]: non azzera il giroscopio
+     * (se non si ritrova, la posizione stimata resta quella di prima).
+     */
+    suspend fun run(houseId: String? = null, keepHeading: Boolean = false, minScore: Int = 2): Result? {
+        val maps = store.all().filter { houseId == null || it.houseId == houseId }
         if (maps.isEmpty()) return null
         val names = maps.flatMap { m -> m.objects.map { it.name } }.distinct().take(60)
         robot.stop()
-        robot.startHeading()
+        if (!keepHeading) robot.startHeading()
         status("Inclino la testa…")
         levelRearCamera(robot)
         val obs = try { look(names) } finally { robot.stop(); robot.setHead(robot.headCenter) }
-        val res = maps.mapNotNull { solve(obs, it) }.maxByOrNull { it.score } ?: run { robot.stopHeading(); return null }
+        val res = maps.mapNotNull { solve(obs, it) }.filter { it.score >= minScore }.maxByOrNull { it.score }
+            ?: run { if (!keepHeading) robot.stopHeading(); return null }
         // da qui sa dove si trova: direzione nella mappa = theta + direzione del giroscopio
         robot.localize(res.map.id, res.x, res.y)
         robot.setMapHeading(res.theta + robot.heading)

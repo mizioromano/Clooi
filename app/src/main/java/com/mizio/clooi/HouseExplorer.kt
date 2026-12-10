@@ -19,10 +19,12 @@ class HouseExplorer(
     private val robot: LooiBle,
     private val store: MapStore,
     private val newMapper: () -> Mapper,
+    private val newLocalizer: () -> Localizer,
+    private val distanceAhead: suspend () -> Double?,
     private val status: (String) -> Unit,
     private val say: (String) -> Unit
 ) {
-    private val nav = Navigator(robot, status)
+    private val nav = Navigator(robot, status, distanceAhead)
 
     var rooms = ArrayList<RoomMap>(); private set
     var reason = ""; private set
@@ -38,24 +40,31 @@ class HouseExplorer(
         delay(300)
     }
 
-    /** Passa la porta: si mette davanti, poi avanza oltre nella direzione "dal centro della stanza alla porta". */
+    /**
+     * Passa la porta: si mette 40 cm prima, punta la retrocamera attraverso la porta, controlla col laser
+     * che sia aperta (spazio libero), poi la attraversa in retromarcia a tratti.
+     */
     private suspend fun crossDoor(room: RoomMap, dx: Double, dy: Double): Boolean {
         val (cx, cy) = store.center(room)
         var ang = Math.toDegrees(atan2(dy - cy, dx - cx))
         if (hypot(dx - cx, dy - cy) < 30) ang = Math.toDegrees(atan2(dy - robot.poseY, dx - robot.poseX))
-        // punto 40 cm prima della porta, dalla parte della stanza
         val bx = dx - 40 * cos(Math.toRadians(ang))
         val by = dy - 40 * sin(Math.toRadians(ang))
         status("Vado verso la porta…")
-        if (!nav.goTo(bx, by, 10.0)) return false
-        val diff = norm180(ang - robot.heading)
-        robot.turnDegrees(abs(diff), right = diff < 0); waitStill()
+        if (!nav.goTo(bx, by, 12.0)) return false
+        nav.face(ang)
+        val free = nav.freeAhead()
+        if (free != null && free < 90) { status("La porta sembra chiusa o c'è qualcosa davanti"); return false }
         status("Passo la porta…")
-        val odo0 = robot.odometerCm
-        robot.play(Gesture.FORWARD, null, 110.0, null)
-        waitStill()
-        val moved = robot.odometerCm - odo0
-        return moved > 70 // la soglia o un ostacolo potrebbero fermarlo
+        var done = 0.0
+        while (done < 110) {
+            val f = nav.freeAhead()
+            if (f != null && f < 45) break
+            val moved = nav.advance(minOf(40.0, 115 - done))
+            if (moved < 15) break // soglia o ostacolo
+            done += moved
+        }
+        return done > 70
     }
 
     /** Va da una stanza all'altra della casa seguendo le porte (percorso più breve tra stanze). */
@@ -127,12 +136,20 @@ class HouseExplorer(
                 say("Vado a vedere cosa c'è oltre questa porta.")
                 if (crossDoor(current, d.x, d.y)) {
                     val prev = current
-                    current = mapHere()
+                    // è una stanza che conosco già? Mi oriento prima di mapparla (corregge anche gli errori accumulati)
+                    status("Dove sono capitato?")
+                    val loc = try { newLocalizer().run(houseId, keepHeading = true, minScore = 3) } catch (_: Exception) { null }
+                    if (loc != null && loc.map.id == prev.id) {
+                        // in realtà non è uscito dalla stanza: porta non valida
+                        failedDoors += d.x to d.y
+                        continue
+                    }
+                    current = if (loc != null) loc.map.also { status("Sono di nuovo in ${it.name}") } else mapHere()
                     val c = Crossing(d.x, d.y, prev.id, current.id)
                     crossings += c
-                    stack += c
-                    prev.links += Link(d.x, d.y, current.id); store.save(prev)
-                    current.links += Link(d.x, d.y, prev.id); store.save(current)
+                    if (loc == null) stack += c // torno indietro da qui solo se è una stanza nuova
+                    if (prev.links.none { it.toId == current.id }) { prev.links += Link(d.x, d.y, current.id); store.save(prev) }
+                    if (current.links.none { it.toId == prev.id }) { current.links += Link(d.x, d.y, prev.id); store.save(current) }
                 } else {
                     failedDoors += d.x to d.y
                     // torna al centro della stanza per ripartire puliti
