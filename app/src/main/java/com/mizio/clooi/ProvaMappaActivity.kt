@@ -70,7 +70,7 @@ import kotlin.math.tan
 @android.annotation.SuppressLint("MissingPermission")
 @Suppress("DEPRECATION")
 class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
-    companion object { const val MAX_STATIONS = 25 }
+    companion object { const val MAX_STATIONS = 25; const val ROOM_STOPS = 2 }
 
     private lateinit var robot: LooiBle
     private lateinit var info: TextView
@@ -875,19 +875,25 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
      * Una meta è "nella stanza" se, vista dalla prima fermata, sta prima della parete (con 30 cm di margine).
      * Così il robot non passa dalle porte: oltre una porta la meta sta "dietro" la parete vista all'inizio.
      */
-    private fun insideFirstRoom(room: DoubleArray, tx: Double, ty: Double): Boolean {
-        val d = hypot(tx, ty)
-        val a = Math.toDegrees(atan2(-ty, tx))
+    private class Room(val ox: Double, val oy: Double, val prof: DoubleArray, var stops: Int = 1)
+
+    /** Distanza della meta dal centro della stanza meno la distanza della parete in quella direzione (negativo = dentro). */
+    private fun wallMargin(room: Room, tx: Double, ty: Double): Double {
+        val dx = tx - room.ox; val dy = ty - room.oy
+        val d = hypot(dx, dy)
+        val a = Math.toDegrees(atan2(-dy, dx))
         val k = (((a % 360) + 360) % 360 / 10).toInt() % 36
-        val wall = min(room[k], min(room[(k + 1) % 36], room[(k + 35) % 36]))
-        return d < wall - 0.3
+        val wall = min(room.prof[k], min(room.prof[(k + 1) % 36], room.prof[(k + 35) % 36]))
+        return d - wall
     }
 
-    private fun roomProfile(pts: List<FloatArray>): DoubleArray {
+    private fun insideFirstRoom(room: Room, tx: Double, ty: Double) = wallMargin(room, tx, ty) < -0.3
+
+    private fun roomProfile(pts: List<FloatArray>, ox: Double, oy: Double): DoubleArray {
         val r = DoubleArray(36) { 4.0 }
         for (p in pts) {
-            val d = hypot(p[0].toDouble(), p[1].toDouble())
-            val a = Math.toDegrees(atan2(-p[1].toDouble(), p[0].toDouble()))
+            val d = hypot(p[0] - ox, p[1] - oy)
+            val a = Math.toDegrees(atan2(-(p[1] - oy), p[0] - ox))
             val k = (((a % 360) + 360) % 360 / 10).toInt() % 36
             if (d < r[k]) r[k] = d
         }
@@ -899,7 +905,8 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         if (!robot.isReady) { say("Il robot non è collegato: torna alla faccia, aspetta che si colleghi e riprova."); return }
         job = lifecycleScope.launch {
             val stations = ArrayList<DoubleArray>()        // x, y, correzione angolo (rad), errore ICP (cm)
-            var room: DoubleArray? = null
+            val rooms = ArrayList<Room>()                  // stanze riconosciute (centro = prima fermata lì)
+            var cur: Room? = null
             val map = ArrayList<FloatArray>()
             val log = StringBuilder()
             try {
@@ -921,23 +928,38 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     val world = local.map { p -> floatArrayOf((c * p[0] - s * p[1] + px).toFloat(), (s * p[0] + c * p[1] + py).toFloat()) }
                     map.addAll(world)
                     stations += doubleArrayOf(px, py, pth, err)
-                    if (n == 1) room = roomProfile(world)
+                    // in che stanza sono? se la fermata sta dentro le pareti di una stanza già vista è quella, altrimenti è nuova
+                    val inRoom = rooms.firstOrNull { wallMargin(it, px, py) < -0.2 }
+                    if (inRoom == null) { cur = Room(px, py, roomProfile(world, px, py)); rooms += cur!! } else { inRoom.stops++; cur = inRoom }
+                    Trace.log("MAPPA stanza ${rooms.indexOf(cur!!) + 1} di ${rooms.size}, fermate qui ${cur!!.stops}")
                     log.appendLine("Fermata $n: x=${(px * 100).toInt()} y=${(py * 100).toInt()} cm, errore ${"%.1f".format(err)} cm, combaciamento ${"%.0f".format(mm * 100)}%")
                     mapView.showScan(map, emptyList(), stations.map { floatArrayOf(it[0].toFloat(), it[1].toFloat()) })
                     Trace.log("MAPPA fermata $n x=${"%.2f".format(px)} y=${"%.2f".format(py)} th=${"%.1f".format(Math.toDegrees(pth))} err=${"%.1f".format(err)}")
                     if (n == MAX_STATIONS) { log.appendLine("Raggiunto il massimo di $MAX_STATIONS fermate."); break }
                     // dove andare: direzione con spazio libero, la meta più lontana dalle fermate già fatte
-                    var bestB = 0.0; var bestScore = 0.0; var bestGo = 0.0
-                    for (k in 0 until 36) {
-                        val b = k * 10.0
-                        val free = freeToward(world, px, py, b)
-                        val go = min(free - 0.35, 0.9)
-                        if (go < 0.3) continue
-                        val tx = px + go * kotlin.math.cos(Math.toRadians(b)); val ty = py - go * kotlin.math.sin(Math.toRadians(b))
-                        if (singleRoom && room != null && !insideFirstRoom(room!!, tx, ty)) continue
-                        val novelty = stations.minOf { hypot(it[0] - tx, it[1] - ty) }
-                        if (novelty > bestScore) { bestScore = novelty; bestB = b; bestGo = go }
+                    // tutta la casa: al massimo 2 fermate per stanza, poi cerca una porta (meta oltre le pareti, fino a 3 m)
+                    val full = rooms.filter { it.stops >= ROOM_STOPS }
+                    fun pick(maxGo: Double, leave: Boolean): DoubleArray {
+                        var bestB = 0.0; var bestScore = 0.0; var bestGo = 0.0
+                        for (k in 0 until 36) {
+                            val b = k * 10.0
+                            val free = freeToward(world, px, py, b)
+                            val go = min(free - 0.35, maxGo)
+                            if (go < 0.3) continue
+                            val tx = px + go * kotlin.math.cos(Math.toRadians(b)); val ty = py - go * kotlin.math.sin(Math.toRadians(b))
+                            if (singleRoom && !insideFirstRoom(rooms[0], tx, ty)) continue
+                            if (leave && full.any { wallMargin(it, tx, ty) < 0.1 }) continue
+                            val novelty = stations.minOf { hypot(it[0] - tx, it[1] - ty) }
+                            if (novelty > bestScore) { bestScore = novelty; bestB = b; bestGo = go }
+                        }
+                        return doubleArrayOf(bestB, bestScore, bestGo)
                     }
+                    var pk = if (!singleRoom && cur!!.stops >= ROOM_STOPS) pick(3.0, leave = true) else doubleArrayOf(0.0, 0.0, 0.0)
+                    if (pk[1] < 0.45) {
+                        if (!singleRoom && cur!!.stops >= ROOM_STOPS) log.appendLine("Fermata $n: non vedo porte libere da qui, faccio un'altra fermata in questa stanza")
+                        pk = if (!singleRoom && cur!!.stops >= ROOM_STOPS + 2) doubleArrayOf(0.0, 0.0, 0.0) else pick(0.9, leave = false)
+                    }
+                    val bestB = pk[0]; val bestScore = pk[1]; val bestGo = pk[2]
                     if (bestScore < 0.45) { log.appendLine(if (singleRoom) "Nessun posto nuovo in questa stanza: finito." else "Nessun posto nuovo raggiungibile: finito."); break }
                     // la direzione di marcia (retromarcia) è il muso + 180°, nel sistema del giroscopio corretto da ICP
                     // (nei punti l'asse y è capovolto, quindi una rotazione pth dei punti è −pth negli angoli)
@@ -946,13 +968,13 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     say("Vado verso un posto nuovo: giro di ${turn.toInt()}° e indietro di ${(bestGo * 100).toInt()} cm…")
                     if (abs(turn) > 3) { robot.turnDegrees(abs(turn), right = turn < 0); waitTurn() }
                     val h2 = robot.heading - Math.toDegrees(pth)
-                    val done = kotlinx.coroutines.withTimeout(30_000) { driveBack(bestGo * 100) } / 100
+                    val done = kotlinx.coroutines.withTimeout(30_000L + (bestGo * 20_000).toLong()) { driveBack(bestGo * 100) } / 100
                     val dir = Math.toRadians(h2 + 180)
                     px += done * kotlin.math.cos(dir); py -= done * kotlin.math.sin(dir)
                 }
                 saveLaserMap(stations, map)
                 speak("Ho finito la mappa: ${stations.size} fermate.")
-                say("Mappa finita: ${stations.size} fermate, ${map.size} punti.\n$log\nRosso = pareti e mobili, linea = percorso. Fai una foto dello schermo e premi «Copia i risultati».")
+                say("Mappa finita: ${stations.size} fermate, ${rooms.size} stanze, ${map.size} punti.\n$log\nRosso = pareti e mobili, linea = percorso. Fai una foto dello schermo e premi «Copia i risultati».")
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
                 robot.stop(); if (map.isNotEmpty()) saveLaserMap(stations, map)
                 say("Mappa interrotta: una fermata ci ha messo troppo (robot bloccato?). Mappa salvata fin qui.\n$log")
