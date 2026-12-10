@@ -167,7 +167,8 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         col.addView(button("▶ Prova 1: quadrato di 1 m e ritorno") { startSquare() })
         col.addView(button("▶ Prova 3: giro panoramico col laser") { startPanorama() })
         col.addView(button("▶ Prova 4: due fermate col laser") { startTwoStations() })
-        col.addView(button("▶ Prova 5: mappa da solo (anche più stanze)") { startRoomMap() })
+        col.addView(button("▶ Prova 5: mappa di questa stanza") { startRoomMap(singleRoom = true) })
+        col.addView(button("▶ Prova 6: mappa di tutta la casa") { startRoomMap(singleRoom = false) })
         col.addView(button("■ Ferma") { stopTest("fermata da te") })
         val heads = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         heads.addView(button("Testa ▲") { setHead(head - 15) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -869,11 +870,36 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
      * (ICP), poi va in retromarcia verso il posto libero più lontano da dove è già stato. Si ferma quando non trova
      * posti nuovi o dopo 8 fermate. La mappa (fermate + punti) viene salvata in laser_map.json.
      */
-    private fun startRoomMap() {
+    /**
+     * La stanza vista dalla prima fermata: per ogni direzione (passi di 10°) la distanza della parete più vicina.
+     * Una meta è "nella stanza" se, vista dalla prima fermata, sta prima della parete (con 30 cm di margine).
+     * Così il robot non passa dalle porte: oltre una porta la meta sta "dietro" la parete vista all'inizio.
+     */
+    private fun insideFirstRoom(room: DoubleArray, tx: Double, ty: Double): Boolean {
+        val d = hypot(tx, ty)
+        val a = Math.toDegrees(atan2(-ty, tx))
+        val k = (((a % 360) + 360) % 360 / 10).toInt() % 36
+        val wall = min(room[k], min(room[(k + 1) % 36], room[(k + 35) % 36]))
+        return d < wall - 0.3
+    }
+
+    private fun roomProfile(pts: List<FloatArray>): DoubleArray {
+        val r = DoubleArray(36) { 4.0 }
+        for (p in pts) {
+            val d = hypot(p[0].toDouble(), p[1].toDouble())
+            val a = Math.toDegrees(atan2(-p[1].toDouble(), p[0].toDouble()))
+            val k = (((a % 360) + 360) % 360 / 10).toInt() % 36
+            if (d < r[k]) r[k] = d
+        }
+        return r
+    }
+
+    private fun startRoomMap(singleRoom: Boolean) {
         if (job?.isActive == true) return
         if (!robot.isReady) { say("Il robot non è collegato: torna alla faccia, aspetta che si colleghi e riprova."); return }
         job = lifecycleScope.launch {
             val stations = ArrayList<DoubleArray>()        // x, y, correzione angolo (rad), errore ICP (cm)
+            var room: DoubleArray? = null
             val map = ArrayList<FloatArray>()
             val log = StringBuilder()
             try {
@@ -895,6 +921,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     val world = local.map { p -> floatArrayOf((c * p[0] - s * p[1] + px).toFloat(), (s * p[0] + c * p[1] + py).toFloat()) }
                     map.addAll(world)
                     stations += doubleArrayOf(px, py, pth, err)
+                    if (n == 1) room = roomProfile(world)
                     log.appendLine("Fermata $n: x=${(px * 100).toInt()} y=${(py * 100).toInt()} cm, errore ${"%.1f".format(err)} cm, combaciamento ${"%.0f".format(mm * 100)}%")
                     mapView.showScan(map, emptyList(), stations.map { floatArrayOf(it[0].toFloat(), it[1].toFloat()) })
                     Trace.log("MAPPA fermata $n x=${"%.2f".format(px)} y=${"%.2f".format(py)} th=${"%.1f".format(Math.toDegrees(pth))} err=${"%.1f".format(err)}")
@@ -907,10 +934,11 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                         val go = min(free - 0.35, 0.9)
                         if (go < 0.3) continue
                         val tx = px + go * kotlin.math.cos(Math.toRadians(b)); val ty = py - go * kotlin.math.sin(Math.toRadians(b))
+                        if (singleRoom && room != null && !insideFirstRoom(room!!, tx, ty)) continue
                         val novelty = stations.minOf { hypot(it[0] - tx, it[1] - ty) }
                         if (novelty > bestScore) { bestScore = novelty; bestB = b; bestGo = go }
                     }
-                    if (bestScore < 0.45) { log.appendLine("Nessun posto nuovo raggiungibile: stanza finita."); break }
+                    if (bestScore < 0.45) { log.appendLine(if (singleRoom) "Nessun posto nuovo in questa stanza: finito." else "Nessun posto nuovo raggiungibile: finito."); break }
                     // la direzione di marcia (retromarcia) è il muso + 180°, nel sistema del giroscopio corretto da ICP
                     // (nei punti l'asse y è capovolto, quindi una rotazione pth dei punti è −pth negli angoli)
                     val heading = robot.heading - Math.toDegrees(pth)
