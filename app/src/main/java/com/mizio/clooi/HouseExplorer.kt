@@ -344,7 +344,7 @@ class HouseExplorer(
             if (next.roomId != current.id) {
                 if (!travel(current.id, next.roomId)) {
                     val where = rooms.firstOrNull { it.id == next.roomId }?.name ?: "quella stanza"
-                    val helped = askHelp("Mi sono perso tornando indietro. Portami in $where e dimmi «fatto».")
+                    val helped = askHelp("Mi sono perso tornando indietro. Portami in $where.")
                     if (!helped) { reason = "aiuto"; break }
                     robot.localize(next.roomId, robot.poseX, robot.poseY)
                 }
@@ -357,7 +357,7 @@ class HouseExplorer(
             if (!crossed) {
                 // ostacolo o soglia: chiede aiuto
                 val ok = askHelp("Non riesco a passare ${next.name}: ${doorProblems.lastOrNull() ?: "qualcosa mi blocca"}. " +
-                    "Mettimi di là, nella stanza nuova, e dimmi «fatto». Oppure dimmi «salta».")
+                    "Mettimi di là, nella stanza nuova. Se invece vuoi che lasci perdere questa porta dimmi «salta».")
                 if (!ok) continue
                 crossed = true
                 // mi hai spostato a mano: riparto da qui con la posizione stimata

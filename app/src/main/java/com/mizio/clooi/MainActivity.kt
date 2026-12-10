@@ -75,6 +75,9 @@ class MainActivity : ComponentActivity(), Body {
         return r?.trim()?.ifEmpty { null }
     }
 
+    /** Sta facendo un lavoro col corpo (mappa, navigazione, calibrazione) o aspetta aiuto. */
+    private fun busyWithBody() = helpWait != null || mapJob?.isActive == true || navJob?.isActive == true || calibJob?.isActive == true
+
     private fun ownerName() = memory.people.firstOrNull()?.name ?: "Maurizio"
 
     /** Chiede aiuto e aspetta «fatto» (o un tocco sulla testa) fino a 5 minuti; «salta» = lascia perdere. */
@@ -82,8 +85,8 @@ class MainActivity : ComponentActivity(), Body {
         val d = kotlinx.coroutines.CompletableDeferred<Boolean>()
         helpWait = d
         robot.stop()
-        say("${ownerName()}, aiutami! $msg", Expression.SAD)
-        caption.text = "Aspetto aiuto… dì «fatto» o toccami la testa"
+        say("${ownerName()}, aiutami! $msg Quando mi rimetti giù riparto da solo.", Expression.SAD)
+        caption.text = "Aspetto aiuto… spostami e rimettimi giù (o dì «fatto»)"
         val r = kotlinx.coroutines.withTimeoutOrNull(5 * 60_000L) { d.await() } ?: false
         helpWait = null
         if (r) { face.expression = Expression.HAPPY; say("Grazie! Riprendo.", Expression.HAPPY); kotlinx.coroutines.delay(1500) }
@@ -144,7 +147,7 @@ class MainActivity : ComponentActivity(), Body {
         }
         wake.onAudio = { b, n -> if (prefs.soundReactions) sound.feed(b, n) }
         wake.onWake = {
-            try { tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 90) } catch (_: Exception) {}
+            // niente bip nostro: il riconoscimento vocale fa già il suo (prima erano due)
             listen()
         }
         brain = Brain(prefs, nano, GeminiCloudBrain(prefs), ClaudeBrain(prefs))
@@ -1218,15 +1221,21 @@ class MainActivity : ComponentActivity(), Body {
         when (e) {
             LooiEvent.Connected -> { refreshStatus(); robot.play(Gesture.YES); face.expression = Expression.HAPPY }
             LooiEvent.Disconnected -> { face.expression = Expression.SAD; refreshStatus() }
-            LooiEvent.TouchFront -> helpWait?.complete(true) ?: listen()
-            LooiEvent.TouchLeft, LooiEvent.TouchRight -> if (!voice.speaking) {
+            // durante mappa/navigazione/aiuto i tocchi (anche quando lo prendi in mano) non interrompono niente
+            LooiEvent.TouchFront -> if (!busyWithBody()) listen()
+            LooiEvent.TouchLeft, LooiEvent.TouchRight -> if (!voice.speaking && !busyWithBody()) {
                 val lines = listOf("Ihih, fa il solletico!", "Ehi!", "Che coccole!", "Ancora!", "Mi piace!")
                 face.lookAt(if (e == LooiEvent.TouchLeft) -1f else 1f, 0f)
                 robot.play(Gesture.WIGGLE)
                 say(lines.random(), if (Random.nextBoolean()) Expression.HAPPY else Expression.LOVE)
             }
-            LooiEvent.Lifted -> say(listOf("Ehi! Mettimi giù!", "Wooo, sto volando!", "Dove mi porti?").random(), Expression.SURPRISED)
-            LooiEvent.PutDown -> say(listOf("Grazie, terra ferma!", "Ah, molto meglio.").random(), Expression.HAPPY)
+            LooiEvent.Lifted -> if (!busyWithBody()) say(listOf("Ehi! Mettimi giù!", "Wooo, sto volando!", "Dove mi porti?").random(), Expression.SURPRISED)
+            LooiEvent.PutDown -> when {
+                // mi hai aiutato: appena mi rimetti giù riparto da solo (dopo un attimo, per lasciarti togliere le mani)
+                helpWait != null -> main.postDelayed({ helpWait?.complete(true) }, 2000)
+                busyWithBody() -> {}
+                else -> say(listOf("Grazie, terra ferma!", "Ah, molto meglio.").random(), Expression.HAPPY)
+            }
             LooiEvent.Edge -> { face.expression = Expression.SURPRISED; face.lookAt(0f, 1f) }
             is LooiEvent.Docked -> refreshStatus()
         }
