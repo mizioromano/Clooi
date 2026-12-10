@@ -375,7 +375,7 @@ class MainActivity : ComponentActivity(), Body {
         if (mapJob?.isActive == true) return
         if (!robot.isReady) { say("Per mappare devo avere il corpo collegato.", Expression.SAD); return }
         if (!brain.canSee) { say("Per riconoscere mobili, porte e finestre mi serve la chiave di Gemini o di Claude.", Expression.SAD); return }
-        val mapper = Mapper(robot, maps, { photo() }, { img, p -> brain.askImageJson(img, p) }) { s -> caption.text = s }
+        val mapper = Mapper(robot, maps, { eyes.snapshotBase64(back = true) }, { eyes.focusDistanceCm() }, { img, p -> brain.askImageJson(img, p) }) { s -> caption.text = s }
         mapJob = lifecycleScope.launch {
             say("Ok, comincio a mappare la stanza. Mi giro e faccio delle foto.", Expression.HAPPY)
             kotlinx.coroutines.delay(3500)

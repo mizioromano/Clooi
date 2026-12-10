@@ -596,6 +596,15 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
 
     val headCenter get() = prefs.headCenter
 
+    /**
+     * Quanto è inclinato il telefono: componente "su" lungo l'asse che esce dallo schermo (-1..1).
+     * 0 = schermo verticale (retrocamera orizzontale). Valido mentre il giroscopio è acceso.
+     */
+    val screenTilt: Double get() {
+        val g = kotlin.math.sqrt((up[0] * up[0] + up[1] * up[1] + up[2] * up[2]).toDouble()).coerceAtLeast(1e-3)
+        return up[2] / g
+    }
+
     /** Tiene acceso il giroscopio (per la mappa): la direzione si accumula da qui. */
     fun startHeading() { keepGyro = true; heading = 0.0; gyroStart() }
     fun stopHeading() { keepGyro = false; if (!turning) gyroStop() }

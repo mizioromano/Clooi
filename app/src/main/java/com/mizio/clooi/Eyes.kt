@@ -2,38 +2,84 @@ package com.mizio.clooi
 
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.util.Base64
 import androidx.activity.ComponentActivity
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.math.max
 
-/** Gli occhi veri: scatta una foto con la fotocamera frontale (quella dalla parte della faccia). */
+/**
+ * Gli occhi veri: fotocamera frontale (dalla parte della faccia) o posteriore (più precisa, per la mappa).
+ * Con la posteriore usa anche la messa a fuoco automatica come "metro" per la distanza al centro dell'inquadratura.
+ */
+@OptIn(ExperimentalCamera2Interop::class)
 class Eyes(private val activity: ComponentActivity) {
     private var capture: ImageCapture? = null
+    private var camera: Camera? = null
+    private var boundBack: Boolean? = null
+    private val analysisExec = Executors.newSingleThreadExecutor()
 
-    private suspend fun ensureBound(): ImageCapture? {
-        capture?.let { return it }
+    @Volatile private var focusDiopters: Float? = null
+    @Volatile private var afState: Int? = null
+    private var focusCalibrated = false
+
+    private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
+            result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { focusDiopters = it }
+            result.get(CaptureResult.CONTROL_AF_STATE)?.let { afState = it }
+        }
+    }
+
+    private suspend fun ensureBound(back: Boolean): ImageCapture? {
+        if (boundBack == back) capture?.let { return it }
         return suspendCancellableCoroutine { cont ->
             val future = ProcessCameraProvider.getInstance(activity)
             future.addListener({
                 try {
                     val provider = future.get()
-                    val ic = ImageCapture.Builder()
-                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                        .build()
-                    val selector = if (provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA))
-                        CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                    val icB = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                    Camera2Interop.Extender(icB).setSessionCaptureCallback(captureCallback)
+                    val ic = icB.build()
+                    // flusso continuo (senza mostrarlo) così la messa a fuoco lavora sempre
+                    val anB = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    Camera2Interop.Extender(anB).setSessionCaptureCallback(captureCallback)
+                    val an = anB.build().also { it.setAnalyzer(analysisExec) { img -> img.close() } }
+                    val want = if (back) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
+                    val selector = if (provider.hasCamera(want)) want else if (back) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
                     provider.unbindAll()
-                    provider.bindToLifecycle(activity, selector, ic)
+                    val cam = provider.bindToLifecycle(activity, selector, ic, an)
+                    camera = cam
                     capture = ic
+                    boundBack = back
+                    focusDiopters = null
+                    focusCalibrated = try {
+                        Camera2CameraInfo.from(cam.cameraInfo)
+                            .getCameraCharacteristic(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION) !=
+                            CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED
+                    } catch (_: Exception) { false }
                     cont.resume(ic)
                 } catch (_: Exception) {
                     cont.resume(null)
@@ -42,9 +88,37 @@ class Eyes(private val activity: ComponentActivity) {
         }
     }
 
+    /**
+     * Distanza (cm) di ciò che c'è al centro dell'inquadratura posteriore, dalla messa a fuoco automatica.
+     * null se la fotocamera non dà distanze affidabili. Valori grandi = lontano/infinito.
+     */
+    suspend fun focusDistanceCm(): Double? {
+        ensureBound(back = true) ?: return null
+        if (!focusCalibrated) return null
+        val cam = camera ?: return null
+        val point = SurfaceOrientedMeteringPointFactory(1f, 1f).createPoint(0.5f, 0.5f, 0.15f)
+        val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
+            .setAutoCancelDuration(3, TimeUnit.SECONDS).build()
+        try { cam.cameraControl.startFocusAndMetering(action) } catch (_: Exception) { return null }
+        // aspetta che la messa a fuoco si assesti
+        var stable = 0
+        var last = -1f
+        repeat(25) {
+            delay(80)
+            val d = focusDiopters ?: return@repeat
+            if (kotlin.math.abs(d - last) < 0.05f) stable++ else stable = 0
+            last = d
+            if (stable >= 3 && (afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
+                    afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED)) return dioptersToCm(d)
+        }
+        return focusDiopters?.let { dioptersToCm(it) }
+    }
+
+    private fun dioptersToCm(d: Float): Double = if (d <= 0.05f) 2000.0 else 100.0 / d
+
     /** Restituisce la foto come JPEG in base64 (lato lungo max 1024 px), oppure null. */
-    suspend fun snapshotBase64(): String? {
-        val ic = ensureBound() ?: return null
+    suspend fun snapshotBase64(back: Boolean = false): String? {
+        val ic = ensureBound(back) ?: return null
         val bmp: Bitmap = suspendCancellableCoroutine { cont ->
             ic.takePicture(ContextCompat.getMainExecutor(activity), object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureSuccess(image: ImageProxy) {
