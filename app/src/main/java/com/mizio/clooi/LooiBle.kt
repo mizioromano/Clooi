@@ -465,11 +465,22 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
 
     /** Stato in breve per il registro. */
     val debugState: String get() = "[cadute=${cliff.joinToString("")} sollevato=$lifted terra=$floorMode vel=$speed sterzo=$turn]"
+    /** Prova mappa col laser: come [floorMode] ma non lo cambia la faccia. */
+    @Volatile var mappingFloor = false
+    /** Ultima volta che il laser della retrocamera ha visto il pavimento dietro: lì non c'è un gradino. */
+    @Volatile var rearFloorAt = 0L
+    private val onFloor get() = floorMode || mappingFloor
     private var cliffBadSince = 0L
     private val cliffDanger: Boolean
-        get() = !cliffOk && (!floorMode || SystemClock.elapsedRealtime() - cliffBadSince > 400)
+        get() = !cliffOk && (!onFloor || SystemClock.elapsedRealtime() - cliffBadSince > 400)
     private val rearDanger: Boolean
-        get() = (cliff[2] == 0 || cliff[3] == 0) && (!floorMode || SystemClock.elapsedRealtime() - cliffBadSince > 400)
+        get() {
+            if (cliff[2] != 0 && cliff[3] != 0) return false
+            val now = SystemClock.elapsedRealtime()
+            // a terra, se il laser vede il pavimento dietro, il sensore che "vede vuoto" è il bordo di un tappeto
+            if (mappingFloor && now - rearFloorAt < 300) return false
+            return !onFloor || now - cliffBadSince > 400
+        }
 
     private val frontBlocked: Boolean
         get() {
