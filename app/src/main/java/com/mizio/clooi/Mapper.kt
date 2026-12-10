@@ -122,7 +122,7 @@ class Mapper(
         var next = 0
         val t0 = lastT
         while (true) {
-            val turned = robot.heading - start
+            val turned = abs(robot.heading - start)
             if (next < FRAMES && turned >= next * (360.0 / FRAMES)) {
                 status("Giro panoramico: ${next + 1}/$FRAMES")
                 val h = camHeading()
@@ -133,7 +133,7 @@ class Mapper(
             // regola la potenza per girare a circa SPIN_SPEED gradi al secondo
             val now = SystemClock.elapsedRealtime()
             if (now - lastT >= 250) {
-                val rate = (robot.heading - lastH) / ((now - lastT) / 1000.0)
+                val rate = abs(robot.heading - lastH) / ((now - lastT) / 1000.0)
                 power = (power + (SPIN_SPEED - rate) * 0.15).coerceIn(22.0, 70.0)
                 lastH = robot.heading; lastT = now
             }
