@@ -57,6 +57,23 @@ class MainActivity : ComponentActivity(), Body {
     private var lastStrangerGreet = 0L
     private var lastFaceTurn = 0L
     private var mapJob: Job? = null
+    /** Quando Clooi ha chiesto aiuto e aspetta che lo riposizioni. */
+    private var helpWait: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
+
+    private fun ownerName() = memory.people.firstOrNull()?.name ?: "Maurizio"
+
+    /** Chiede aiuto e aspetta «fatto» (o un tocco sulla testa) fino a 5 minuti; «salta» = lascia perdere. */
+    private suspend fun askHelp(msg: String): Boolean {
+        val d = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        helpWait = d
+        robot.stop()
+        say("${ownerName()}, aiutami! $msg", Expression.SAD)
+        caption.text = "Aspetto aiuto… dì «fatto» o toccami la testa"
+        val r = kotlinx.coroutines.withTimeoutOrNull(5 * 60_000L) { d.await() } ?: false
+        helpWait = null
+        if (r) { face.expression = Expression.HAPPY; say("Grazie! Riprendo.", Expression.HAPPY); kotlinx.coroutines.delay(1500) }
+        return r
+    }
     private var bpmText = ""
     private var wakeState = ""
     private val tone by lazy { android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 70) }
@@ -240,7 +257,7 @@ class MainActivity : ComponentActivity(), Body {
         thinkingJob?.cancel()
         scoutJob?.cancel()
         stopDancing()
-        if (mapJob?.isActive == true) { mapJob?.cancel(); caption.text = "Mappatura interrotta" }
+        if (mapJob?.isActive == true && helpWait == null) { mapJob?.cancel(); caption.text = "Mappatura interrotta" }
         navJob?.cancel()
         calibJob?.cancel()
         voice.stop()
@@ -290,6 +307,10 @@ class MainActivity : ComponentActivity(), Body {
         }
         if (Regex("\\b(calibrati|calibrarti|autocalibra|auto calibra|calibrazione automatica|auto calibrazione|autocalibrazione)\\b").containsMatchIn(lower)) {
             startCalibration(); return
+        }
+        helpWait?.let { h ->
+            if (Regex("\\b(fatto|ok|okay|vai|pronto|riprova|continua|ecco|fatta)\\b").containsMatchIn(lower)) { h.complete(true); return }
+            if (Regex("\\b(salta|lascia stare|lascia perdere|basta|no)\\b").containsMatchIn(lower)) { h.complete(false); return }
         }
         if (numberGame != null && numberGameTurn(lower)) return
         if (lifeCommand(lower, text)) return
@@ -490,7 +511,7 @@ class MainActivity : ComponentActivity(), Body {
                 if (destRoom.houseId == null || destRoom.houseId != house) {
                     say("${destRoom.name} è in un'altra mappa: non so come arrivarci da qui.", Expression.CONFUSED); return@launch
                 }
-                val ex = HouseExplorer(robot, maps, { newMapper() }, { newLocalizer() }, { eyes.focusDistanceCm() }, { eyes.grabFrame(back = true) }, { img, p -> brain.askImageJson(img, p) }, { s -> caption.text = s }) { }
+                val ex = HouseExplorer(robot, maps, { newMapper() }, { newLocalizer() }, { eyes.focusDistanceCm() }, { eyes.grabFrame(back = true) }, { img, p -> brain.askImageJson(img, p) }, { s -> caption.text = s }, { }, { m -> askHelp(m) }, { imgs, p -> brain.askImagesJson(imgs, p) })
                 if (!ex.travel(here.id, destRoom.id)) { say("Non riesco ad arrivare in ${destRoom.name}.", Expression.SAD); return@launch }
             }
             val ok = Navigator(robot, { s -> caption.text = s }, { eyes.focusDistanceCm() }).goTo(tx, ty, stopAt)
@@ -612,10 +633,10 @@ class MainActivity : ComponentActivity(), Body {
         if (!robot.isReady) { say("Per mappare devo avere il corpo collegato.", Expression.SAD); return }
         if (!brain.canSee) { say("Per riconoscere stanze e porte mi serve la chiave di Gemini o di Claude.", Expression.SAD); return }
         mapJob = lifecycleScope.launch {
-            say("Ok, esploro tutta la casa! Lasciate le porte aperte. Per fermarmi chiamami.", Expression.HAPPY)
+            say("Ok, mappo tutta la casa! Mettimi al centro della prima stanza e lasciate le porte aperte. Per fermarmi chiamami.", Expression.HAPPY)
             kotlinx.coroutines.delay(4500)
             face.expression = Expression.THINKING
-            val ex = HouseExplorer(robot, maps, { newMapper() }, { newLocalizer() }, { eyes.focusDistanceCm() }, { eyes.grabFrame(back = true) }, { img, p -> brain.askImageJson(img, p) }, { s -> caption.text = s }) { s -> if (!voice.speaking) voice.speak(s) }
+            val ex = HouseExplorer(robot, maps, { newMapper() }, { newLocalizer() }, { eyes.focusDistanceCm() }, { eyes.grabFrame(back = true) }, { img, p -> brain.askImageJson(img, p) }, { s -> caption.text = s }, { s -> if (!voice.speaking) voice.speak(s) }, { m -> askHelp(m) }, { imgs, p -> brain.askImagesJson(imgs, p) })
             val rooms = try { ex.run() } catch (e: kotlinx.coroutines.CancellationException) { robot.stop(); throw e } catch (_: Exception) { ex.rooms }
             caption.text = ""
             if (rooms.isEmpty()) { say("Non sono riuscito a mappare niente.", Expression.SAD); return@launch }
@@ -624,6 +645,7 @@ class MainActivity : ComponentActivity(), Body {
                 "tempo" -> " Mi sono fermato perché ci stavo mettendo troppo."
                 "bloccato" -> " Mi sono bloccato passando una porta."
                 "sollevato" -> " Qualcuno mi ha sollevato."
+                "aiuto" -> " Mi sono fermato perché nessuno è venuto ad aiutarmi."
                 else -> ""
             }
             memory.event("ho mappato la casa: ${rooms.joinToString { it.name }}")
@@ -1181,7 +1203,7 @@ class MainActivity : ComponentActivity(), Body {
         when (e) {
             LooiEvent.Connected -> { refreshStatus(); robot.play(Gesture.YES); face.expression = Expression.HAPPY }
             LooiEvent.Disconnected -> { face.expression = Expression.SAD; refreshStatus() }
-            LooiEvent.TouchFront -> listen()
+            LooiEvent.TouchFront -> helpWait?.complete(true) ?: listen()
             LooiEvent.TouchLeft, LooiEvent.TouchRight -> if (!voice.speaking) {
                 val lines = listOf("Ihih, fa il solletico!", "Ehi!", "Che coccole!", "Ancora!", "Mi piace!")
                 face.lookAt(if (e == LooiEvent.TouchLeft) -1f else 1f, 0f)
