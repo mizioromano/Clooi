@@ -247,6 +247,11 @@ class MainActivity : ComponentActivity(), Body {
         if (lower.contains("fermati") || lower == "stop" || lower.contains("stai fermo")) {
             scoutJob?.cancel(); robot.stop(); ack(); return
         }
+        if (Regex("\\b(mappa|mappare|mappatura|esplora)\\b").containsMatchIn(lower) &&
+            Regex("tutta la casa|la casa|intera casa|tutte le stanze|casa intera").containsMatchIn(lower) &&
+            !lower.contains("mostra") && !lower.contains("fammi vedere")) {
+            startHouseMapping(); return
+        }
         if (Regex("\\b(mappa|mappare|mappatura)\\b").containsMatchIn(lower) &&
             Regex("stanza|camera|cucina|bagno|salotto|soggiorno|studio|qui|questa|casa|fai|fare").containsMatchIn(lower) &&
             !lower.contains("mostra") && !lower.contains("fammi vedere")) {
@@ -401,8 +406,8 @@ class MainActivity : ComponentActivity(), Body {
     /** "Vai vicino alla finestra", "vai alla porta", "torna alla partenza". */
     private fun goToCommand(t: String): Boolean {
         if (!Regex("\\b(vai|va|vieni|avvicinati|portati|raggiungi|spostati|torna|accompagnami|dirigiti)\\b").containsMatchIn(t)) return false
-        if (!Regex("\\b(vicino|verso|davanti|accanto|al|alla|allo|ai|alle|agli|all|dal|dalla|dallo)\\b").containsMatchIn(t)) return false
-        val target = t.replace(Regex("^.*?\\b(vicino|verso|davanti|accanto|al|alla|allo|ai|alle|agli|all|dal|dalla|dallo)\\b\\s*(a|al|alla|allo|ai|alle|all')?\\s*"), "").trim()
+        if (!Regex("\\b(vicino|verso|davanti|accanto|al|alla|allo|ai|alle|agli|all|dal|dalla|dallo|in|nel|nella|nello)\\b").containsMatchIn(t)) return false
+        val target = t.replace(Regex("^.*?\\b(vicino|verso|davanti|accanto|al|alla|allo|ai|alle|agli|all|dal|dalla|dallo|in|nel|nella|nello)\\b\\s*(a|al|alla|allo|ai|alle|all')?\\s*"), "").trim()
         if (target.isEmpty()) return false
         return navigateTo(target)
     }
@@ -417,8 +422,9 @@ class MainActivity : ComponentActivity(), Body {
         fun matches(o: MapObject) = t.contains(o.name) || o.name.contains(t) ||
             words.any { w -> singular(w).any { s -> s == o.type || o.name.split(' ').contains(s) } }
         val isStart = t.contains("partenza") || t.contains("inizio")
+        val roomTarget = all.firstOrNull { r -> t == r.name.lowercase() || words.any { it == r.name.lowercase() } }
         val candidates = all.flatMap { it.objects }.filter { matches(it) }
-        if (candidates.isEmpty() && !isStart) return false
+        if (candidates.isEmpty() && !isStart && roomTarget == null) return false
         navJob?.cancel()
         ack()
         navJob = lifecycleScope.launch {
@@ -429,15 +435,39 @@ class MainActivity : ComponentActivity(), Body {
                     return@launch
                 }
             }
-            val map = activeMap() ?: return@launch
-            val cands = map.objects.filter { matches(it) }
-            if (cands.isEmpty() && !isStart) { say("Sono in ${map.name}, ma qui non c'è $t.", Expression.CONFUSED); return@launch }
-            val (tx, ty, label) = if (isStart) Triple(0.0, 0.0, "partenza") else {
-                val o = cands.minBy { kotlin.math.hypot(it.x - robot.poseX, it.y - robot.poseY) }
-                Triple(o.x, o.y, o.name)
+            val here = activeMap() ?: return@launch
+            val house = here.houseId
+            // dove andare: prima nella stanza in cui sono, poi nelle altre stanze della stessa casa
+            var destRoom: RoomMap = here
+            var tx = 0.0; var ty = 0.0; var label = "partenza"; var stopAt = 10.0
+            when {
+                roomTarget != null -> {
+                    destRoom = roomTarget
+                    val c = maps.center(roomTarget); tx = c.first; ty = c.second; label = roomTarget.name; stopAt = 20.0
+                }
+                isStart -> {}
+                else -> {
+                    val local = here.objects.filter { matches(it) }
+                    val o = if (local.isNotEmpty()) local.minBy { kotlin.math.hypot(it.x - robot.poseX, it.y - robot.poseY) }
+                        else {
+                            val other = all.filter { it.houseId != null && it.houseId == house && it.id != here.id }
+                                .flatMap { r -> r.objects.filter { matches(it) }.map { r to it } }.firstOrNull()
+                            if (other == null) { say("Sono in ${here.name}, ma qui non c'è $t.", Expression.CONFUSED); return@launch }
+                            destRoom = other.first
+                            other.second
+                        }
+                    tx = o.x; ty = o.y; label = o.name; stopAt = 45.0
+                }
             }
             face.expression = Expression.THINKING
-            val ok = Navigator(robot) { s -> caption.text = s }.goTo(tx, ty, if (isStart) 10.0 else 45.0)
+            if (destRoom.id != here.id) {
+                if (destRoom.houseId == null || destRoom.houseId != house) {
+                    say("${destRoom.name} è in un'altra mappa: non so come arrivarci da qui.", Expression.CONFUSED); return@launch
+                }
+                val ex = HouseExplorer(robot, maps, { newMapper() }, { s -> caption.text = s }) { }
+                if (!ex.travel(here.id, destRoom.id)) { say("Non riesco ad arrivare in ${destRoom.name}.", Expression.SAD); return@launch }
+            }
+            val ok = Navigator(robot) { s -> caption.text = s }.goTo(tx, ty, stopAt)
             caption.text = ""
             if (ok) { face.expression = Expression.HAPPY; say("Eccomi vicino a $label!", Expression.HAPPY) }
             else if (robot.localizedMapId == null) say("Mi hanno sollevato: dimmi di nuovo dove andare e mi riorienterò.", Expression.CONFUSED)
@@ -475,6 +505,7 @@ class MainActivity : ComponentActivity(), Body {
         if (g == Gesture.SCOUT) { startScout(seconds); return }
         if (g == Gesture.MUSIC) { startDancing(seconds); return }
         if (g == Gesture.MAP) { startMapping(); return }
+        if (g == Gesture.HOUSE) { startHouseMapping(); return }
         if (g.movesBase && robot.exploring) robot.stop()
         robot.play(g, seconds, cm, deg)
     }
@@ -528,7 +559,7 @@ class MainActivity : ComponentActivity(), Body {
         if (mapJob?.isActive == true) return
         if (!robot.isReady) { say("Per mappare devo avere il corpo collegato.", Expression.SAD); return }
         if (!brain.canSee) { say("Per riconoscere mobili, porte e finestre mi serve la chiave di Gemini o di Claude.", Expression.SAD); return }
-        val mapper = Mapper(robot, maps, { eyes.grabFrame(back = true) }, { eyes.focusDistanceCm() }, { imgs, p -> brain.askImagesJson(imgs, p) }) { s -> caption.text = s }
+        val mapper = newMapper()
         mapJob = lifecycleScope.launch {
             say("Ok, comincio a mappare la stanza.", Expression.HAPPY)
             kotlinx.coroutines.delay(3500)
@@ -540,6 +571,34 @@ class MainActivity : ComponentActivity(), Body {
             m.name = mapper.guessedRoom.replaceFirstChar { it.uppercase() }.ifEmpty { "Stanza ${maps.all().size + 1}" }
             maps.save(m)
             askRoomName(m, mapper.guessedRoom)
+        }
+    }
+
+    private fun newMapper() = Mapper(robot, maps, { eyes.grabFrame(back = true) }, { eyes.focusDistanceCm() },
+        { imgs, p -> brain.askImagesJson(imgs, p) }) { s -> caption.text = s }
+
+    /** Mappa tutta la casa da solo, passando per le porte aperte. */
+    private fun startHouseMapping() {
+        if (mapJob?.isActive == true) return
+        if (!robot.isReady) { say("Per mappare devo avere il corpo collegato.", Expression.SAD); return }
+        if (!brain.canSee) { say("Per riconoscere stanze e porte mi serve la chiave di Gemini o di Claude.", Expression.SAD); return }
+        mapJob = lifecycleScope.launch {
+            say("Ok, esploro tutta la casa! Lasciate le porte aperte. Per fermarmi chiamami.", Expression.HAPPY)
+            kotlinx.coroutines.delay(4500)
+            face.expression = Expression.THINKING
+            val ex = HouseExplorer(robot, maps, { newMapper() }, { s -> caption.text = s }) { s -> if (!voice.speaking) voice.speak(s) }
+            val rooms = try { ex.run() } catch (e: kotlinx.coroutines.CancellationException) { robot.stop(); throw e } catch (_: Exception) { ex.rooms }
+            caption.text = ""
+            if (rooms.isEmpty()) { say("Non sono riuscito a mappare niente.", Expression.SAD); return@launch }
+            val why = when (ex.reason) {
+                "batteria" -> " Mi sono fermato perché la batteria è quasi scarica."
+                "tempo" -> " Mi sono fermato perché ci stavo mettendo troppo."
+                "bloccato" -> " Mi sono bloccato passando una porta."
+                "sollevato" -> " Qualcuno mi ha sollevato."
+                else -> ""
+            }
+            memory.event("ho mappato la casa: ${rooms.joinToString { it.name }}")
+            say("Ho finito di esplorare! Ho mappato ${rooms.size} ${if (rooms.size == 1) "stanza" else "stanze"}: ${rooms.joinToString(", ") { it.name }}.$why I nomi li puoi cambiare nelle mappe.", Expression.HAPPY)
         }
     }
 

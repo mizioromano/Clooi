@@ -148,18 +148,22 @@ class Mapper(
         return shots
     }
 
-    suspend fun run(maxStations: Int = 3): RoomMap {
+    /**
+     * [startX]/[startY]: dove si trova all'inizio (per la mappa di tutta la casa, coordinate comuni);
+     * [resetHeading]: false per continuare la direzione del giroscopio della stanza precedente.
+     */
+    suspend fun run(maxStations: Int = 3, startX: Double = 0.0, startY: Double = 0.0, resetHeading: Boolean = true): RoomMap {
         val map = RoomMap("stanza-" + System.currentTimeMillis(), "Stanza", System.currentTimeMillis())
         val votes = HashMap<String, Int>()
         robot.stop()
-        robot.startHeading()
+        if (resetHeading) robot.startHeading()
         status("Inclino la testa per la retrocamera…")
         delay(300)
         levelRearCamera()
-        manualHeading = 0.0
-        var px = 0.0
-        var py = 0.0
-        map.path += Station(0.0, 0.0)
+        if (resetHeading) manualHeading = 0.0
+        var px = startX
+        var py = startY
+        map.path += Station(px, py)
         var photoN = 0
         try {
             for (st in 0 until maxStations) {

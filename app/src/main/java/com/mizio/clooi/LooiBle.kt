@@ -61,7 +61,8 @@ enum class Gesture(val key: String, val label: String, val movesBase: Boolean) {
     EXPLORE("esplora", "Esplorare", true),
     SCOUT("giro_e_guarda", "Fare un giro e riconoscere le cose", true),
     MUSIC("balla_a_tempo", "Ballare a tempo della musica che senti", true),
-    MAP("mappa_stanza", "Fare la mappa della stanza", true);
+    MAP("mappa_stanza", "Fare la mappa della stanza", true),
+    HOUSE("mappa_casa", "Esplorare e mappare tutta la casa", true);
 
     companion object {
         fun from(s: String?): Gesture? {
@@ -734,7 +735,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
             Gesture.REST -> head(min(255, c + 90), 0)
             Gesture.CENTER -> head(c, 0)
             Gesture.EXPLORE -> { explore((seconds ?: 120.0).toInt()); return }
-            Gesture.SCOUT, Gesture.MUSIC, Gesture.MAP -> return // gestiti dall'app (fotocamera / microfono)
+            Gesture.SCOUT, Gesture.MUSIC, Gesture.MAP, Gesture.HOUSE -> return // gestiti dall'app (fotocamera / microfono)
         }
         for ((at, action) in steps) main.postDelayed({ if (gestureToken == token && isReady) action() }, at)
     }

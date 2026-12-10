@@ -21,7 +21,7 @@ class ClaudeBrain(private val prefs: Prefs) {
     private fun tools(): JSONArray = JSONArray()
         .put(JSONObject()
             .put("name", "fai_gesto")
-            .put("description", "Muove il corpo del robot: ruote e testa. Usalo quando ti chiedono di muoverti o per esprimerti col corpo. mappa_stanza = fa la mappa della stanza con foto (porte, finestre, mobili) e alla fine chiede il nome. balla_a_tempo = ascolta la musica col microfono e balla a ritmo finché dura. giro_e_guarda = gira per la stanza fotografando e alla fine elenca le cose riconosciute (dillo brevemente e lascia fare).")
+            .put("description", "Muove il corpo del robot: ruote e testa. Usalo quando ti chiedono di muoverti o per esprimerti col corpo. mappa_casa = esplora e mappa da solo tutta la casa passando per le porte aperte. mappa_stanza = fa la mappa della stanza con foto (porte, finestre, mobili) e alla fine chiede il nome. balla_a_tempo = ascolta la musica col microfono e balla a ritmo finché dura. giro_e_guarda = gira per la stanza fotografando e alla fine elenca le cose riconosciute (dillo brevemente e lascia fare).")
             .put("input_schema", JSONObject().put("type", "object")
                 .put("properties", JSONObject().put("gesto", JSONObject().put("type", "string")
                     .put("enum", JSONArray(Gesture.keys)))

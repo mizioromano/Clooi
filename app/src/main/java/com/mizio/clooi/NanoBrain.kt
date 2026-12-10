@@ -81,7 +81,7 @@ class NanoBrain(private val prefs: Prefs) {
             appendLine("vai_a: se ti chiedono di andare vicino a una cosa della stanza mappata (es. \"vai vicino alla finestra\" = \"finestra\"), altrimenti vuoto.")
             appendLine("ricorda: se l'utente ti dice qualcosa di importante su di sé o ti chiede di ricordare, scrivi qui il fatto in breve (es. \"a Mizio piace il caffè\"), altrimenti vuoto.")
             appendLine("Traduci i comandi in movimenti veri: annuisci = gesto si; girati / guarda alle tue spalle = gira_a_destra con gradi 180; vieni qui = avanti cm 30.")
-            appendLine("Se ti chiedono di fare la mappa della stanza, usa il gesto mappa_stanza (testo vuoto).")
+            appendLine("Se ti chiedono di fare la mappa della stanza, usa il gesto mappa_stanza; di tutta la casa, mappa_casa (testo vuoto).")
             appendLine("Se ti chiedono di ballare la musica che c'è, a tempo o a ritmo, usa il gesto balla_a_tempo (testo vuoto).")
             appendLine("Se ti chiedono di fare un giro e guardare o riconoscere le cose intorno, usa il gesto giro_e_guarda (secondi = durata del giro, normale 60).")
             if (canEscalate) appendLine("serve_claude: true se la domanda richiede conoscenze precise, calcoli, consigli seri, notizie, ragionamenti lunghi o di vedere con la fotocamera; in quel caso testo può essere vuoto. false per saluti, chiacchiere, battute, emozioni e comandi di movimento.")

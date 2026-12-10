@@ -16,6 +16,9 @@ data class MapObject(
     var seen: Int = 1
 )
 
+/** Collegamento tra stanze attraverso una porta (coordinate della casa). */
+data class Link(val x: Double, val y: Double, val toId: String)
+
 /** Un punto in cui il robot si è fermato a guardarsi intorno. */
 data class Station(val x: Double, val y: Double)
 
@@ -27,7 +30,11 @@ data class RoomMap(
     val path: MutableList<Station> = mutableListOf(),
     val objects: MutableList<MapObject> = mutableListOf(),
     /** Direzioni con poco spazio libero: punti dove ha visto un ostacolo vicino. */
-    val obstacles: MutableList<Station> = mutableListOf()
+    val obstacles: MutableList<Station> = mutableListOf(),
+    /** Se fa parte di una mappa di tutta la casa: id comune (coordinate condivise tra le stanze). */
+    var houseId: String? = null,
+    /** Porte attraversate: punto della porta e stanza a cui porta. */
+    val links: MutableList<Link> = mutableListOf()
 ) {
     /** Aggiunge un oggetto, unendolo a uno uguale già visto vicino (media delle posizioni). */
     fun addObject(o: MapObject) {
@@ -53,6 +60,8 @@ data class RoomMap(
         .put("stations", JSONArray().apply { stations.forEach { put(JSONArray().put(it.x).put(it.y)) } })
         .put("path", JSONArray().apply { path.forEach { put(JSONArray().put(it.x).put(it.y)) } })
         .put("obstacles", JSONArray().apply { obstacles.forEach { put(JSONArray().put(it.x).put(it.y)) } })
+        .put("houseId", houseId ?: "")
+        .put("links", JSONArray().apply { links.forEach { put(JSONObject().put("x", it.x).put("y", it.y).put("to", it.toId)) } })
         .put("objects", JSONArray().apply {
             objects.forEach {
                 put(JSONObject().put("name", it.name).put("type", it.type).put("x", it.x).put("y", it.y)
@@ -70,6 +79,8 @@ data class RoomMap(
         fun fromJson(j: JSONObject): RoomMap {
             val m = RoomMap(j.getString("id"), j.optString("name", "Stanza"), j.optLong("created"),
                 points(j.optJSONArray("stations")), points(j.optJSONArray("path")), mutableListOf(), points(j.optJSONArray("obstacles")))
+            m.houseId = j.optString("houseId").ifEmpty { null }
+            j.optJSONArray("links")?.let { a -> for (i in 0 until a.length()) a.getJSONObject(i).let { m.links += Link(it.getDouble("x"), it.getDouble("y"), it.getString("to")) } }
             val objs = j.optJSONArray("objects") ?: JSONArray()
             for (i in 0 until objs.length()) {
                 val o = objs.getJSONObject(i)
@@ -99,6 +110,10 @@ class MapStore(ctx: Context) {
     fun delete(id: String) { File(dir, id).deleteRecursively() }
 
     fun photo(id: String, name: String) = File(folder(id), name)
+
+    /** Centro approssimativo di una stanza (media dei punti di osservazione). */
+    fun center(m: RoomMap): Pair<Double, Double> =
+        if (m.stations.isEmpty()) 0.0 to 0.0 else m.stations.map { it.x }.average() to m.stations.map { it.y }.average()
 
     /** Riassunto di tutte le stanze per l'IA. */
     fun summary(): String {
