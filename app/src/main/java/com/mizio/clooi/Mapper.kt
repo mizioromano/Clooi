@@ -108,7 +108,15 @@ class Mapper(
      * Giro panoramico continuo: gira piano senza fermarsi e cattura un fotogramma ogni 30°.
      * La velocità di rotazione si regola da sola col giroscopio.
      */
+    /** Abbassa la testa in avanti (retrocamera) e aspetta che sia ferma: due comandi per sicurezza. */
+    private suspend fun lowerHead() {
+        robot.setHead(MAP_HEAD); delay(600)
+        robot.setHead(MAP_HEAD); delay(900)
+        Trace.log("MAPPA: testa abbassata ($MAP_HEAD) prima della scansione")
+    }
+
     private suspend fun panorama(): List<Shot> {
+        lowerHead()
         val shots = ArrayList<Shot>()
         if (!robot.hasGyro) {
             for (k in 0 until FRAMES) {
@@ -159,8 +167,7 @@ class Mapper(
         robot.stop()
         if (resetHeading) robot.startHeading()
         // testa sempre nella stessa posizione per tutte le scansioni (la più in avanti: retrocamera meno verso il pavimento)
-        robot.setHead(MAP_HEAD)
-        delay(700)
+        lowerHead()
         Trace.log("MAPPA: testa fissa a $MAP_HEAD, punto di partenza (${startX.toInt()}, ${startY.toInt()})")
         if (resetHeading) manualHeading = 0.0
         var px = startX
