@@ -24,6 +24,8 @@ class WakeWord(private val ctx: Context, private val prefs: Prefs) {
 
     var onWake: (() -> Unit)? = null
     var onState: ((String) -> Unit)? = null
+    /** Audio grezzo per chi vuole ascoltare anche altro (suoni dell'ambiente). Thread audio. */
+    var onAudio: ((ShortArray, Int) -> Unit)? = null
     /** Ultime parole sentite (per capire cosa capisce quando lo chiami). */
     @Volatile var lastHeard = ""
         private set
@@ -100,7 +102,7 @@ class WakeWord(private val ctx: Context, private val prefs: Prefs) {
                 rec.startRecording()
                 while (active) {
                     val n = rec.read(buf, 0, buf.size)
-                    if (n > 0) process(buf, n)
+                    if (n > 0) { try { onAudio?.invoke(buf, n) } catch (_: Exception) {}; process(buf, n) }
                 }
             } catch (_: Exception) {
             } finally {

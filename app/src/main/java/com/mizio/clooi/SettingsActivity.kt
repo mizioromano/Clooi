@@ -93,6 +93,17 @@ class SettingsActivity : ComponentActivity() {
         }
         button("Prova il server del NAS") { testServer(it) }
 
+        section("Vita quotidiana")
+        note("Città per il meteo (es. Milano):")
+        edit(prefs.city, "Città") { prefs.city = it }
+        note("Compleanno (gg/mm), per fare festa:")
+        edit(prefs.birthday, "25/04") { prefs.birthday = it }
+        switch("Balla da solo quando sente musica", prefs.autoDance) { prefs.autoDance = it }
+        switch("Reagisce ai suoni (campanello, cane, applausi, risate…)", prefs.soundReactions) { prefs.soundReactions = it }
+        note("Modo vigilanza su Telegram (facoltativo): crea un bot con @BotFather, incolla qui il token; per l'id della chat scrivi al tuo bot e usa @userinfobot.")
+        edit(prefs.telegramToken, "Token del bot", password = true) { prefs.telegramToken = it }
+        edit(prefs.telegramChat, "Id della chat") { prefs.telegramChat = it }
+
         section("Comportamento")
         switch("Sempre in ascolto della parola «${prefs.robotName}» (funziona senza internet)", prefs.wakeWordOn) { prefs.wakeWordOn = it }
         button("🎙️ Addestra la parola di attivazione (consigliato)") { startActivity(android.content.Intent(this, TrainWakeActivity::class.java)) }

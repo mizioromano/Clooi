@@ -39,6 +39,19 @@ class MainActivity : ComponentActivity(), Body {
     private lateinit var maps: MapStore
     private lateinit var memory: Memory
     private lateinit var watcher: Watcher
+    private lateinit var life: Life
+    private lateinit var sound: SoundSense
+    private var sleeping = false
+    private var focusUntil = 0L
+    private var vigil = false
+    private var lastVigilSent = 0L
+    private var seriousSince = 0L
+    private var lastAskOk = 0L
+    private var lastSmileReact = 0L
+    private var lastMorningBrief = ""
+    private var numberGame: Int? = null
+    private var numberTries = 0
+    private val calendarPerm = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
     private var presentName = ""
     private var presentAt = 0L
     private var lastStrangerGreet = 0L
@@ -97,6 +110,7 @@ class MainActivity : ComponentActivity(), Body {
                 else -> face.expression = Expression.NEUTRAL
             }
         }
+        wake.onAudio = { b, n -> if (prefs.soundReactions) sound.feed(b, n) }
         wake.onWake = {
             try { tone.startTone(android.media.ToneGenerator.TONE_PROP_ACK, 150) } catch (_: Exception) {}
             listen()
@@ -104,6 +118,10 @@ class MainActivity : ComponentActivity(), Body {
         brain = Brain(prefs, nano, GeminiCloudBrain(prefs), ClaudeBrain(prefs))
         maps = MapStore(this)
         memory = Memory(this)
+        life = Life(this, prefs)
+        sound = SoundSense(this)
+        sound.onSound = { kind, _ -> onSoundEvent(kind) }
+        Brain.talkMode = prefs.talkMode
         watcher = Watcher(this, lifecycleScope, { eyes.grabFrame(back = false, maxSide = 480) }, { canWatch() },
             { robot.currentSpeed != 0 && robot.currentTurn == 0 })
         setupWatcher()
@@ -149,6 +167,8 @@ class MainActivity : ComponentActivity(), Body {
     override fun onResume() {
         super.onResume()
         hideBars()
+        face.birthday = prefs.birthday
+        Brain.talkMode = prefs.talkMode
         refreshStatus()
         if (started && !nano.available && !nanoChecking) checkNano()
         wake.refreshIfTrained()
@@ -214,6 +234,7 @@ class MainActivity : ComponentActivity(), Body {
     // ================= Conversazione =================
 
     private fun listen() {
+        if (sleeping) { sleeping = false; face.expression = Expression.HAPPY }
         thinkingJob?.cancel()
         scoutJob?.cancel()
         stopDancing()
@@ -268,6 +289,8 @@ class MainActivity : ComponentActivity(), Body {
         if (Regex("\\b(calibrati|calibrarti|autocalibra|auto calibra|calibrazione automatica|auto calibrazione|autocalibrazione)\\b").containsMatchIn(lower)) {
             startCalibration(); return
         }
+        if (numberGame != null && numberGameTurn(lower)) return
+        if (lifeCommand(lower, text)) return
         if (memoryCommand(lower, text)) return
         if (correction(lower)) return
         if (localizeCommand(lower)) return
@@ -285,6 +308,7 @@ class MainActivity : ComponentActivity(), Body {
             }
             reply.gesture?.let { gesture(it, reply.seconds, reply.cm, reply.deg) }
             reply.remember?.let { memory.remember(it) }
+            reply.event?.let { (title, start) -> if (addEvent(title, start, 60) && reply.text.isBlank()) { say("Segnato in agenda: $title.", Expression.HAPPY); return@launch } }
             reply.goTo?.let { if (navigateTo(it)) { reply.expression?.let { e -> face.expression = e }; if (reply.text.isBlank()) return@launch } }
             // Comando eseguito senza niente da dire: solo il bip di conferma.
             if (reply.text.isBlank() && (reply.gesture != null || reply.source == "Claude")) { ack(); reply.expression?.let { face.expression = it }; return@launch }
@@ -684,6 +708,287 @@ class MainActivity : ComponentActivity(), Body {
 
     override fun remember(fact: String) = memory.remember(fact)
 
+    override fun addEvent(title: String, startIso: String, minutes: Int): Boolean {
+        if (!hasCalendar()) { askCalendar(); return false }
+        val start = try {
+            java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm", java.util.Locale.US).parse(startIso.take(16))?.time
+        } catch (_: Exception) { null } ?: return false
+        return life.addEvent(title, start, minutes)
+    }
+
+    private fun hasCalendar() = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
+        ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
+
+    private fun askCalendar() = calendarPerm.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+
+    // ================= Vita quotidiana, giochi, modi =================
+
+    private fun busyQuiet() = sleeping || SystemClock.elapsedRealtime() < focusUntil
+
+    private fun onHandGesture(g: String) {
+        if (sleeping) return
+        lastActivity = SystemClock.elapsedRealtime()
+        when (g) {
+            "palmo" -> if (robot.moving || robot.exploring || navJob?.isActive == true) {
+                navJob?.cancel(); scoutJob?.cancel(); robot.stop(); ack()
+            }
+            "saluto" -> { robot.play(Gesture.WIGGLE); say(listOf("Ciao!", "Ciao ciao!", "Ehi, ciao!").random(), Expression.HAPPY) }
+            "pollice_su" -> { robot.play(Gesture.YES); face.expression = Expression.HAPPY; if (!voice.speaking) say("Grazie!", Expression.HAPPY) }
+            "pollice_giu" -> { face.expression = Expression.SAD; main.postDelayed({ if (face.expression == Expression.SAD) face.expression = Expression.NEUTRAL }, 3000) }
+            "pugno" -> { robot.move(60, 0, 0.15, raw = true); main.postDelayed({ robot.move(-60, 0, 0.15, raw = true) }, 250); say("Batti il pugno!", Expression.HAPPY) }
+            "vittoria" -> { robot.play(Gesture.EXCITED); face.expression = Expression.HAPPY }
+            "ti_amo" -> say("Anch'io ti voglio bene!", Expression.LOVE)
+        }
+    }
+
+    private fun onSmile(p: Float) {
+        if (busyQuiet() || !canWatch()) return
+        val now = SystemClock.elapsedRealtime()
+        if (p > 0.75f) {
+            seriousSince = 0L
+            // sorride anche lui
+            if (face.expression == Expression.NEUTRAL && now - lastSmileReact > 5000) {
+                lastSmileReact = now
+                face.expression = Expression.HAPPY
+                main.postDelayed({ if (face.expression == Expression.HAPPY && !voice.speaking) face.expression = Expression.NEUTRAL }, 3000)
+            }
+        } else if (p < 0.08f) {
+            if (seriousSince == 0L) seriousSince = now
+            if (now - seriousSince > 3 * 60_000L && now - lastAskOk > 2 * 3600_000L) {
+                lastAskOk = now; seriousSince = 0L
+                say("Tutto bene? Ti vedo un po' pensieroso.", Expression.SAD)
+            }
+        }
+    }
+
+    private fun onSoundEvent(kind: String) {
+        if (vigil && kind in setOf("botto", "campanello", "cane", "pianto")) {
+            lifecycleScope.launch { sendVigil("Ho sentito: $kind", eyes.snapshotBase64(back = false)) }
+        }
+        if (!prefs.soundReactions || !canWatch()) return
+        if (sleeping && kind != "campanello") return
+        if (busyQuiet() && kind != "campanello" && kind != "pianto") return
+        lastActivity = SystemClock.elapsedRealtime()
+        when (kind) {
+            "musica" -> if (prefs.autoDance && robot.isReady) { say("Che bella musica! Balliamo!", Expression.HAPPY); main.postDelayed({ startDancing(null) }, 2500) }
+            "applausi" -> { robot.play(Gesture.LOOK_DOWN); say("Grazie, grazie!", Expression.HAPPY) }
+            "risate" -> say(listOf("Ahah!", "Ihih, che ridere!").random(), Expression.HAPPY)
+            "cane" -> say("Bau! C'è un cane?", Expression.SURPRISED)
+            "gatto" -> say("Miao! Un gattino?", Expression.LOVE)
+            "pianto" -> say("Mi sembra che qualcuno pianga…", Expression.SAD)
+            "campanello" -> { sleeping = false; say("Hanno suonato alla porta!", Expression.SURPRISED) }
+            "botto" -> { face.expression = Expression.SURPRISED; robot.play(Gesture.BACK, null, 5.0, null) }
+            "fischio" -> { face.lookAt(0f, -0.5f); face.expression = Expression.SURPRISED }
+            "russare" -> say("Qualcuno russa…", Expression.SLEEPY)
+        }
+    }
+
+    private suspend fun sendVigil(text: String, img: String?) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastVigilSent < 60_000L) return
+        lastVigilSent = now
+        val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.ITALIAN).format(java.util.Date())
+        memory.event("vigilanza: $text")
+        if (life.telegramReady) life.telegram("Clooi ($time): $text", img)
+        else img?.let { life.savePhoto(it) }
+    }
+
+    /** Buongiorno: saluto, meteo, impegni di oggi e liste. */
+    private fun morningBrief(hello: String) {
+        lifecycleScope.launch {
+            val parts = arrayListOf(hello)
+            life.weather(0)?.let { parts += it }
+            if (hasCalendar()) {
+                val ev = life.events(0).filter { it != "__permesso__" }
+                parts += if (ev.isEmpty()) "Oggi non hai impegni in agenda." else "Oggi hai: ${ev.joinToString(", ")}."
+            }
+            memory.lists.filter { it.value.isNotEmpty() }.forEach { (k, v) -> parts += "Nella lista $k ci sono ${v.size} cose." }
+            say(parts.joinToString(" "), Expression.HAPPY)
+        }
+    }
+
+    private fun parseHourMin(t: String): Pair<Int, Int>? {
+        val m = Regex("(?:alle|per le|a le)\\s+(\\d{1,2})(?:[:.,\\s]+(\\d{2}))?").find(t)
+            ?: Regex("\\b(\\d{1,2})[:.](\\d{2})\\b").find(t) ?: return null
+        var h = m.groupValues[1].toIntOrNull() ?: return null
+        var mi = m.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+        if (t.contains("e mezza")) mi = 30
+        if (t.contains("e un quarto")) mi = 15
+        if ((t.contains("pomeriggio") || t.contains("sera")) && h < 12) h += 12
+        if (h !in 0..23 || mi !in 0..59) return null
+        return h to mi
+    }
+
+    private fun listName(t: String): String =
+        Regex("lista (?:della |delle |dei |degli |del |di )?([a-zà-ù ]+?)(?:$|[.,!?])").find(t)?.groupValues?.get(1)?.trim()?.ifEmpty { null } ?: "spesa"
+
+    /** Comandi della vita quotidiana, giochi e modi. true se gestito. */
+    private fun lifeCommand(t: String, original: String): Boolean {
+        fun has(vararg w: String) = w.any { t.contains(it) }
+        // ---- agenda
+        if (has("cosa ho oggi", "cosa ho domani", "impegni", "che cosa ho", "cosa ho in programma", "agenda di oggi", "agenda di domani", "la mia agenda")) {
+            if (!hasCalendar()) { askCalendar(); say("Dammi il permesso di leggere il calendario e richiedimelo.", Expression.CONFUSED); return true }
+            val day = if (t.contains("domani")) 1 else 0
+            val ev = life.events(day)
+            val w = if (day == 0) "Oggi" else "Domani"
+            say(if (ev.isEmpty()) "$w non hai niente in agenda." else "$w hai: ${ev.joinToString(", ")}.", Expression.THINKING)
+            return true
+        }
+        // ---- sveglia
+        if (has("svegliami", "sveglia alle", "metti la sveglia", "imposta la sveglia", "punta la sveglia")) {
+            val hm = parseHourMin(t) ?: run { say("A che ora? Dimmi per esempio «svegliami alle 7 e mezza».", Expression.CONFUSED); return true }
+            val ok = life.setAlarm(hm.first, hm.second, "Clooi")
+            say(if (ok) "Sveglia puntata alle ${hm.first}:${"%02d".format(hm.second)}." else "Non riesco a impostare la sveglia.", if (ok) Expression.HAPPY else Expression.SAD)
+            return true
+        }
+        // ---- timer interno (lo annuncia lui)
+        Regex("timer (?:di |da )?(\\d+|[a-zà-ù]+) (minuti|minuto|secondi|secondo|ore|ora)").find(t)?.let { m ->
+            val n = m.groupValues[1].toIntOrNull() ?: Amount.wordToNumber(m.groupValues[1]) ?: return@let
+            val sec = when { m.groupValues[2].startsWith("sec") -> n; m.groupValues[2].startsWith("or") -> n * 3600; else -> n * 60 }
+            main.postDelayed({ try { tone.startTone(android.media.ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 1500) } catch (_: Exception) {}; robot.play(Gesture.EXCITED); say("Tempo scaduto!", Expression.SURPRISED) }, sec * 1000L)
+            robot.play(Gesture.YES); say("Timer di ${m.groupValues[1]} ${m.groupValues[2]} partito.", Expression.HAPPY)
+            return true
+        }
+        // ---- meteo
+        if (has("che tempo fa", "meteo", "pioverà", "piove domani", "previsioni del tempo", "che tempo farà")) {
+            if (prefs.city.isBlank()) { say("Dimmi la tua città nelle impostazioni, così ti dico il meteo.", Expression.CONFUSED); return true }
+            lifecycleScope.launch { say(life.weather(if (t.contains("domani")) 1 else 0) ?: "Non riesco a leggere il meteo adesso.", Expression.THINKING) }
+            return true
+        }
+        // ---- liste
+        Regex("(?:aggiungi|metti|segna) (.+?) (?:alla|nella|sulla) lista").find(t)?.let { m ->
+            val l = listName(t); memory.addToList(l, m.groupValues[1]); robot.play(Gesture.YES); say("Aggiunto alla lista $l.", Expression.HAPPY); return true
+        }
+        Regex("(?:togli|cancella|rimuovi) (.+?) dalla lista").find(t)?.let { m ->
+            val l = listName(t); val ok = memory.removeFromList(l, m.groupValues[1])
+            say(if (ok) "Tolto dalla lista $l." else "Non lo trovo nella lista $l.", Expression.NEUTRAL); return true
+        }
+        if (has("svuota la lista", "cancella la lista")) { val l = listName(t); memory.clearList(l); say("Lista $l svuotata.", Expression.NEUTRAL); return true }
+        if (Regex("(cosa c'è|che c'è|leggimi|dimmi) (nella|la) lista").containsMatchIn(t)) {
+            val l = listName(t); val items = memory.lists[l].orEmpty()
+            say(if (items.isEmpty()) "La lista $l è vuota." else "Nella lista $l: ${items.joinToString(", ")}.", Expression.THINKING); return true
+        }
+        // ---- foto
+        if (has("fammi una foto", "scattami una foto", "fotografami", "fai una foto", "facciamo una foto", "selfie")) {
+            lifecycleScope.launch {
+                for (n in listOf("Tre", "Due", "Uno")) { caption.text = n; voice.speak(n); kotlinx.coroutines.delay(900) }
+                caption.text = "📸"; face.expression = Expression.SURPRISED
+                val img = eyes.snapshotBase64(back = false, maxSide = 2400)
+                val ok = img != null && life.savePhoto(img)
+                say(if (ok) "Fatto! È nella galleria, cartella Clooi." else "Non sono riuscito a fare la foto.", if (ok) Expression.HAPPY else Expression.SAD)
+            }
+            return true
+        }
+        // ---- modi di parlare
+        if (has("modo inglese", "modalità inglese", "insegnami l'inglese", "parliamo in inglese", "english mode")) {
+            prefs.talkMode = "inglese"; Brain.talkMode = "inglese"; brain.forget(); say("Ok! Let's speak English. Ti correggo e ti traduco.", Expression.HAPPY); return true
+        }
+        if (has("modo bambino", "modalità bambino", "modo bimbo", "parla con un bambino")) {
+            prefs.talkMode = "bambino"; Brain.talkMode = "bambino"; brain.forget(); say("Evviva! Giochiamo insieme?", Expression.HAPPY); return true
+        }
+        if (has("modo normale", "modalità normale", "torna normale")) {
+            prefs.talkMode = "normale"; Brain.talkMode = "normale"; brain.forget(); say("Ok, torno normale.", Expression.NEUTRAL); return true
+        }
+        // ---- concentrazione (pomodoro)
+        if (has("modo concentrazione", "modalità concentrazione", "pomodoro", "devo concentrarmi", "modo studio")) {
+            val min = Regex("(\\d+) minut").find(t)?.groupValues?.get(1)?.toIntOrNull() ?: 25
+            focusUntil = SystemClock.elapsedRealtime() + min * 60_000L
+            say("Ok, $min minuti di concentrazione. Sto zitto e buono.", Expression.SLEEPY)
+            main.postDelayed({
+                if (SystemClock.elapsedRealtime() >= focusUntil - 1000) {
+                    try { tone.startTone(android.media.ToneGenerator.TONE_PROP_ACK, 400) } catch (_: Exception) {}
+                    robot.play(Gesture.EXCITED); say("Tempo! Brav*! Fai una pausa di 5 minuti.".replace("*", "o"), Expression.HAPPY)
+                }
+            }, min * 60_000L)
+            return true
+        }
+        if (has("fine concentrazione", "basta concentrazione")) { focusUntil = 0; say("Ok, pausa!", Expression.HAPPY); return true }
+        // ---- vigilanza
+        if (has("modo vigilanza", "modalità vigilanza", "fai la guardia", "sorveglia la casa", "controlla la casa")) {
+            vigil = true
+            say(if (life.telegramReady) "Ok, faccio la guardia. Se vedo o sento qualcosa ti mando una foto su Telegram."
+                else "Ok, faccio la guardia. Se vedo qualcuno salvo una foto nella galleria. Con Telegram configurato te la manderei subito.", Expression.ANGRY)
+            return true
+        }
+        if (has("fine vigilanza", "smetti di fare la guardia", "basta guardia", "sono tornato", "sono tornata")) {
+            if (!vigil) return false
+            vigil = false; say("Bentornato! Ho finito la guardia.", Expression.HAPPY); return true
+        }
+        // ---- buongiorno / buonanotte
+        if (Regex("^(buongiorno|buon giorno)").containsMatchIn(t)) { sleeping = false; morningBrief("Buongiorno!"); return true }
+        if (Regex("^(buonanotte|buona notte|vado a dormire)").containsMatchIn(t)) {
+            lifecycleScope.launch {
+                val parts = arrayListOf("Buonanotte!")
+                if (hasCalendar()) life.events(1).filter { it != "__permesso__" }.takeIf { it.isNotEmpty() }?.let { parts += "Domani hai: ${it.joinToString(", ")}." }
+                life.weather(1)?.let { parts += it }
+                parts += "Sogni d'oro."
+                say(parts.joinToString(" "), Expression.SLEEPY)
+                robot.play(Gesture.REST)
+                sleeping = true
+            }
+            return true
+        }
+        // ---- giochi
+        if (has("sasso carta forbici", "carta forbice sasso", "morra cinese", "sasso, carta, forbici")) { playRps(); return true }
+        if (has("indovina il numero", "pensa a un numero", "gioco dei numeri")) {
+            numberGame = kotlin.random.Random.nextInt(1, 101); numberTries = 0
+            say("Ho pensato a un numero da 1 a 100. Prova a indovinare!", Expression.HAPPY)
+            main.postDelayed({ if (numberGame != null) listen() }, 3500)
+            return true
+        }
+        return false
+    }
+
+    /** Un turno di «indovina il numero». */
+    private fun numberGameTurn(t: String): Boolean {
+        val secret = numberGame ?: return false
+        if (t.contains("basta") || t.contains("mi arrendo")) { numberGame = null; say("Era $secret!", Expression.HAPPY); return true }
+        val n = Regex("\\d+").find(t)?.value?.toIntOrNull() ?: t.split(' ').firstNotNullOfOrNull { Amount.wordToNumber(it) } ?: return false
+        numberTries++
+        when {
+            n == secret -> { numberGame = null; robot.play(Gesture.DANCE); say("Esatto, era $secret! Ce l'hai fatta in $numberTries tentativi!", Expression.LOVE) }
+            n < secret -> { say("Più alto!", Expression.THINKING); main.postDelayed({ if (numberGame != null) listen() }, 1500) }
+            else -> { say("Più basso!", Expression.THINKING); main.postDelayed({ if (numberGame != null) listen() }, 1500) }
+        }
+        return true
+    }
+
+    /** Sasso, carta, forbici con la mano davanti alla fotocamera (3 manche). */
+    private fun playRps() {
+        if (!watcher.handsAvailable) { say("Non riesco a vedere le mani, mi manca il modello dei gesti.", Expression.SAD); return }
+        lifecycleScope.launch {
+            var me = 0; var you = 0
+            say("Giochiamo! Fai il gesto davanti alla mia faccia quando dico via.", Expression.HAPPY)
+            while (voice.speaking) kotlinx.coroutines.delay(100)
+            watcher.eager = true
+            try {
+                for (round in 1..3) {
+                    for (w in listOf("Sasso", "Carta", "Forbici")) { caption.text = w; voice.speak(w); kotlinx.coroutines.delay(650) }
+                    caption.text = "VIA!"; try { tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 150) } catch (_: Exception) {}
+                    val t0 = SystemClock.elapsedRealtime()
+                    kotlinx.coroutines.delay(1300)
+                    val g = if (watcher.lastHandSeen > t0 - 200) watcher.lastHand else ""
+                    val yours = when (g) { "pugno" -> "sasso"; "palmo", "saluto" -> "carta"; "vittoria" -> "forbici"; else -> "" }
+                    val mine = listOf("sasso", "carta", "forbici").random()
+                    val emoji = mapOf("sasso" to "✊", "carta" to "✋", "forbici" to "✌️")
+                    caption.text = "Tu ${emoji[yours] ?: "?"}  ·  Io ${emoji[mine]}"
+                    val msg = when {
+                        yours.isEmpty() -> "Non ho visto la tua mano! Io avevo $mine."
+                        yours == mine -> "Pari! Anch'io $mine."
+                        (yours == "sasso" && mine == "forbici") || (yours == "carta" && mine == "sasso") || (yours == "forbici" && mine == "carta") -> { you++; "Hai vinto tu! Io avevo $mine." }
+                        else -> { me++; "Ho vinto io con $mine!" }
+                    }
+                    voice.speak(msg); face.expression = if (msg.startsWith("Ho vinto")) Expression.HAPPY else Expression.SURPRISED
+                    while (voice.speaking) kotlinx.coroutines.delay(100)
+                    kotlinx.coroutines.delay(500)
+                }
+            } finally { watcher.eager = false }
+            val end = when { me > you -> "Ho vinto io, $me a $you!"; you > me -> "Hai vinto tu, $you a $me! Bravo!"; else -> "Pareggio, $me a $you!" }
+            if (me > you) robot.play(Gesture.DANCE) else robot.play(Gesture.YES)
+            say(end, if (you >= me) Expression.LOVE else Expression.HAPPY)
+        }
+    }
+
     // ================= Memoria e iniziativa =================
 
     // ================= Auto-calibrazione col marker =================
@@ -721,6 +1026,9 @@ class MainActivity : ComponentActivity(), Body {
             }
         }
         watcher.onArrival = { img -> greetArrival(img) }
+        watcher.onHand = { g -> onHandGesture(g) }
+        watcher.onSmile = { p -> onSmile(p) }
+        watcher.onNoFace = { seriousSince = 0L }
         watcher.onBump = {
             robot.stop() // sempre: anche durante mappa e navigazione (lì se ne accorgono e aggirano)
             if (mapJob?.isActive != true && navJob?.isActive != true) {
@@ -734,6 +1042,8 @@ class MainActivity : ComponentActivity(), Body {
     /** Arriva qualcuno: prova a riconoscerlo tra le persone che conosce e lo saluta. */
     private suspend fun greetArrival(img: String) {
         if (!canWatch()) return
+        if (vigil) { sendVigil("Ho visto qualcuno", img) }
+        if (sleeping || SystemClock.elapsedRealtime() < focusUntil) return
         lastActivity = SystemClock.elapsedRealtime()
         face.expression = Expression.SURPRISED
         var name = ""
@@ -754,7 +1064,10 @@ class MainActivity : ComponentActivity(), Body {
             robot.play(Gesture.YES)
             val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
             val hello = when (hour) { in 5..11 -> "Buongiorno"; in 12..17 -> "Ciao"; else -> "Buonasera" }
-            say("$hello $name!", Expression.HAPPY)
+            val today = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
+            if (hour in 5..11 && lastMorningBrief != today) { lastMorningBrief = today; morningBrief("$hello $name!") }
+            else say("$hello $name!", Expression.HAPPY)
+            if (vigil) sendVigil("È arrivato $name", img)
         } else {
             val now = SystemClock.elapsedRealtime()
             if (memory.people.isEmpty() && now - lastStrangerGreet > 2 * 3600_000L) {
@@ -877,7 +1190,7 @@ class MainActivity : ComponentActivity(), Body {
         override fun run() {
             val idleFor = SystemClock.elapsedRealtime() - lastActivity
             val resumed = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
-            if (resumed && prefs.idleMoves && robot.isReady && !voice.speaking && !ears.listening && !robot.exploring && idleFor > 60_000) {
+            if (resumed && !sleeping && SystemClock.elapsedRealtime() > focusUntil && prefs.idleMoves && robot.isReady && !voice.speaking && !ears.listening && !robot.exploring && idleFor > 60_000) {
                 when (Random.nextInt(6)) {
                     0, 1 -> robot.play(Gesture.LOOK_AROUND)
                     2 -> robot.play(Gesture.LOOK_UP)

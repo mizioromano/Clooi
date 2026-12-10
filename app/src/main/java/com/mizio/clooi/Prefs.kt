@@ -141,6 +141,39 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("pendingCalib", false)
         set(v) = sp.edit().putBoolean("pendingCalib", v).apply()
 
+    /** Città per il meteo. */
+    var city: String
+        get() = sp.getString("city", "") ?: ""
+        set(v) = sp.edit().putString("city", v.trim()).apply()
+
+    /** Telegram per il modo vigilanza: token del bot e id della chat. */
+    var telegramToken: String
+        get() = sp.getString("tgToken", "") ?: ""
+        set(v) = sp.edit().putString("tgToken", v.trim()).apply()
+    var telegramChat: String
+        get() = sp.getString("tgChat", "") ?: ""
+        set(v) = sp.edit().putString("tgChat", v.trim()).apply()
+
+    /** Modalità: "normale", "inglese" (insegnante di inglese), "bambino". */
+    var talkMode: String
+        get() = sp.getString("talkMode", "normale") ?: "normale"
+        set(v) = sp.edit().putString("talkMode", v).apply()
+
+    /** Balla da solo quando sente musica. */
+    var autoDance: Boolean
+        get() = sp.getBoolean("autoDance", true)
+        set(v) = sp.edit().putBoolean("autoDance", v).apply()
+
+    /** Reagisce ai suoni (cane, campanello, applausi…). */
+    var soundReactions: Boolean
+        get() = sp.getBoolean("soundReact", true)
+        set(v) = sp.edit().putBoolean("soundReact", v).apply()
+
+    /** Compleanno "gg/mm" (per la festa). */
+    var birthday: String
+        get() = sp.getString("birthday", "") ?: ""
+        set(v) = sp.edit().putString("birthday", v.trim()).apply()
+
     /** Velocità massima delle ruote (10–127). */
     var maxSpeed: Int
         get() = sp.getInt("maxSpeed", 100)

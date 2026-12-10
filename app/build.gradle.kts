@@ -11,8 +11,8 @@ android {
         applicationId = "com.mizio.clooi"
         minSdk = 33          // Android 13+: Bluetooth moderno; Gemini Nano c'è solo su telefoni recenti
         targetSdk = 35
-        versionCode = 25
-        versionName = "0.25"
+        versionCode = 26
+        versionName = "0.26"
     }
 
     signingConfigs {
@@ -38,6 +38,9 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+    androidResources {
+        noCompress += listOf("tflite", "task")
     }
     lint {
         abortOnError = false
@@ -67,6 +70,10 @@ dependencies {
     // Riconoscimento dei visi sul telefono (gratis, offline)
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
+
+    // Gesti della mano e suoni dell'ambiente (MediaPipe, sul telefono)
+    implementation("com.google.mediapipe:tasks-vision:0.10.20")
+    implementation("com.google.mediapipe:tasks-audio:0.10.20")
 
     // Fotocamera (per "cosa vedi?")
     val camerax = "1.4.2"

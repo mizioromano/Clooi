@@ -44,6 +44,15 @@ class ClaudeBrain(private val prefs: Prefs) {
                 .put("properties", JSONObject().put("cosa", JSONObject().put("type", "string")))
                 .put("required", JSONArray().put("cosa"))))
         .put(JSONObject()
+            .put("name", "aggiungi_evento")
+            .put("description", "Aggiunge un impegno nel calendario del telefono. inizio nel formato 2026-12-11T15:00 (usa la data di oggi che conosci per capire «domani», «venerdì»…).")
+            .put("input_schema", JSONObject().put("type", "object")
+                .put("properties", JSONObject()
+                    .put("titolo", JSONObject().put("type", "string"))
+                    .put("inizio", JSONObject().put("type", "string"))
+                    .put("durata_minuti", JSONObject().put("type", "integer")))
+                .put("required", JSONArray().put("titolo").put("inizio"))))
+        .put(JSONObject()
             .put("name", "ricorda")
             .put("description", "Salva un ricordo permanente (cose importanti sull'utente, sulla casa, richieste di ricordare). Scrivilo in breve in terza persona.")
             .put("input_schema", JSONObject().put("type", "object")
@@ -95,6 +104,10 @@ class ClaudeBrain(private val prefs: Prefs) {
                                 val target = input.optString("cosa")
                                 val ok = withContext(Dispatchers.Main) { body.goTo(target) }
                                 if (ok) "sto andando (o ho spiegato perché non posso)" else "non conosco \"$target\" nella mappa"
+                            }
+                            "aggiungi_evento" -> {
+                                val ok = withContext(Dispatchers.Main) { body.addEvent(input.optString("titolo"), input.optString("inizio"), input.optInt("durata_minuti", 60)) }
+                                if (ok) "aggiunto in agenda" else "non sono riuscito (manca il permesso del calendario o la data non è valida)"
                             }
                             "ricorda" -> {
                                 val f = input.optString("fatto")

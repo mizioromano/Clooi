@@ -16,7 +16,9 @@ data class Reply(
     /** Cosa della mappa da raggiungere ("finestra", "porta"…). */
     val goTo: String? = null,
     /** Cosa da ricordare per sempre. */
-    val remember: String? = null
+    val remember: String? = null,
+    /** Impegno da segnare in agenda: titolo e inizio ("yyyy-MM-ddTHH:mm"). */
+    val event: Pair<String, String>? = null
 )
 
 /** Azioni che il cervello può fare sul corpo mentre ragiona (usate da Claude con i "tool"). */
@@ -27,6 +29,8 @@ interface Body {
     fun goTo(target: String): Boolean
     /** Salva un ricordo permanente. */
     fun remember(fact: String)
+    /** Aggiunge un impegno in agenda (inizio "yyyy-MM-ddTHH:mm"). */
+    fun addEvent(title: String, startIso: String, minutes: Int): Boolean
     suspend fun photo(): String?
     fun statusLine(): String
 }
@@ -138,11 +142,19 @@ class Brain(
     companion object {
         fun now(): String = SimpleDateFormat("EEEE d MMMM yyyy, 'ore' HH:mm", Locale.ITALIAN).format(Date())
 
+        /** "normale", "inglese" (insegnante), "bambino". */
+        @Volatile var talkMode = "normale"
+
         fun persona(name: String) = """
             Sei $name, un piccolo robot da scrivania: il tuo corpo è una base con due ruote e una testa che si inclina,
             la tua faccia è lo schermo di un telefono con due occhi luminosi. Sei curioso, simpatico, un po' buffo e affettuoso.
             Parli italiano, in modo naturale e colloquiale. Le tue risposte vengono lette ad alta voce:
             frasi brevi (di solito 1-3), niente elenchi, niente emoji, niente simboli o markdown.
-        """.trimIndent()
+            Sai fare anche giochi a voce (indovinelli, quiz, storie da inventare insieme a turno): se te lo chiedono, conduci tu il gioco.
+        """.trimIndent() + when (talkMode) {
+            "inglese" -> "\nMODALITÀ INSEGNANTE DI INGLESE: rispondi in inglese semplice; se l'utente fa errori di inglese correggili con gentilezza; alla fine di ogni risposta aggiungi la traduzione in italiano."
+            "bambino" -> "\nMODALITÀ BAMBINO: stai parlando con un bambino. Usa parole semplici e frasi corte, sii dolce e incoraggiante, niente argomenti da adulti o paurosi, proponi giochi e curiosità."
+            else -> ""
+        }
     }
 }

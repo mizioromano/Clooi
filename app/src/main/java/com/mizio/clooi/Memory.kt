@@ -22,6 +22,8 @@ class Memory(ctx: Context) {
     private val facts = ArrayList<Pair<Long, String>>()
     private val events = ArrayList<Pair<Long, String>>()
     val people = ArrayList<Person>()
+    /** Liste (spesa, cose da fare…): nome → elementi. */
+    val lists = LinkedHashMap<String, MutableList<String>>()
 
     init { load() }
 
@@ -30,6 +32,7 @@ class Memory(ctx: Context) {
             val j = JSONObject(file.readText())
             j.optJSONArray("facts")?.let { a -> for (i in 0 until a.length()) a.getJSONObject(i).let { facts += it.getLong("t") to it.getString("x") } }
             j.optJSONArray("events")?.let { a -> for (i in 0 until a.length()) a.getJSONObject(i).let { events += it.getLong("t") to it.getString("x") } }
+            j.optJSONObject("lists")?.let { o -> o.keys().forEach { k -> val a = o.getJSONArray(k); lists[k] = MutableList(a.length()) { a.getString(it) } } }
             j.optJSONArray("people")?.let { a -> for (i in 0 until a.length()) a.getJSONObject(i).let { people += Person(it.getString("name"), it.getString("photo")) } }
         } catch (_: Exception) {}
     }
@@ -38,6 +41,7 @@ class Memory(ctx: Context) {
         fun arr(l: List<Pair<Long, String>>) = JSONArray().apply { l.forEach { put(JSONObject().put("t", it.first).put("x", it.second)) } }
         val j = JSONObject().put("facts", arr(facts)).put("events", arr(events))
             .put("people", JSONArray().apply { people.forEach { put(JSONObject().put("name", it.name).put("photo", it.photo)) } })
+            .put("lists", JSONObject().apply { lists.forEach { (k, v) -> put(k, JSONArray(v)) } })
         file.writeText(j.toString(1))
     }
 
@@ -81,10 +85,25 @@ class Memory(ctx: Context) {
 
     val factCount get() = facts.size
 
+    fun addToList(list: String, item: String) {
+        val l = lists.getOrPut(list.lowercase().trim()) { mutableListOf() }
+        if (l.none { it.equals(item.trim(), true) }) l += item.trim()
+        save()
+    }
+
+    fun removeFromList(list: String, item: String): Boolean {
+        val l = lists[list.lowercase().trim()] ?: return false
+        val ok = l.removeAll { it.equals(item.trim(), true) || it.lowercase().contains(item.lowercase().trim()) }
+        save(); return ok
+    }
+
+    fun clearList(list: String) { lists.remove(list.lowercase().trim()); save() }
+
     /** Testo per l'IA: cosa ricorda. */
     fun summary(): String {
         val sb = StringBuilder()
         if (people.isNotEmpty()) sb.append("Persone che conosci: ${people.joinToString(", ") { it.name }}. ")
+        lists.filter { it.value.isNotEmpty() }.forEach { (k, v) -> sb.append("Lista $k: ${v.joinToString(", ")}. ") }
         if (facts.isNotEmpty()) sb.append("Cose che ti hanno chiesto di ricordare: " + facts.takeLast(30).joinToString("; ") { it.second } + ". ")
         val fmt = SimpleDateFormat("HH:mm", Locale.ITALIAN)
         val today = events.filter { System.currentTimeMillis() - it.first < 12 * 3600_000L }.takeLast(10)

@@ -70,6 +70,62 @@ class FaceView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = nu
         }
     }
 
+    /** Compleanno "gg/mm" per la festa (impostato dall'app). */
+    var birthday = ""
+
+    private enum class Deco { NONE, CHRISTMAS, NEW_YEAR, HALLOWEEN, BIRTHDAY }
+    private fun decoNow(): Deco {
+        val c = java.util.Calendar.getInstance()
+        val d = c.get(java.util.Calendar.DAY_OF_MONTH); val m = c.get(java.util.Calendar.MONTH) + 1
+        if (birthday.isNotBlank() && birthday.split('/').let { it.size == 2 && it[0].trim().toIntOrNull() == d && it[1].trim().toIntOrNull() == m }) return Deco.BIRTHDAY
+        return when {
+            (m == 12 && d == 31) || (m == 1 && d == 1) -> Deco.NEW_YEAR
+            (m == 12 && d >= 1) || (m == 1 && d <= 6) -> Deco.CHRISTMAS
+            m == 10 && d >= 29 || (m == 11 && d == 1) -> Deco.HALLOWEEN
+            else -> Deco.NONE
+        }
+    }
+    private val decoPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val flakes = List(40) { floatArrayOf(Random.nextFloat(), Random.nextFloat(), 0.5f + Random.nextFloat()) }
+
+    private fun drawDeco(c: Canvas, leftEye: RectF, size: Float) {
+        val deco = decoNow()
+        val w = width.toFloat(); val h = height.toFloat()
+        when (deco) {
+            Deco.CHRISTMAS -> {
+                // neve che scende
+                decoPaint.color = Color.WHITE; decoPaint.alpha = 170
+                for (f in flakes) {
+                    val y = ((f[1] + phase * 0.004f * f[2]) % 1f) * h
+                    c.drawCircle(f[0] * w, y, 3f + f[2] * 3f, decoPaint)
+                }
+                decoPaint.alpha = 255
+                // cappello di Babbo Natale sull'occhio sinistro
+                val bx = leftEye.centerX(); val by = leftEye.top - size * 0.02f; val hw = size * 0.17f
+                val p = Path(); p.moveTo(bx - hw, by); p.lineTo(bx + hw, by); p.lineTo(bx + hw * 1.6f, by - size * 0.22f); p.close()
+                decoPaint.color = Color.parseColor("#E53935"); c.drawPath(p, decoPaint)
+                decoPaint.color = Color.WHITE
+                c.drawRoundRect(RectF(bx - hw * 1.15f, by - size * 0.035f, bx + hw * 1.15f, by + size * 0.03f), 20f, 20f, decoPaint)
+                c.drawCircle(bx + hw * 1.6f, by - size * 0.22f, size * 0.035f, decoPaint)
+            }
+            Deco.NEW_YEAR, Deco.BIRTHDAY -> {
+                val colors = intArrayOf(Color.parseColor("#FF5C8A"), Color.parseColor("#FFD54F"), Color.parseColor("#6EC6FF"), Color.parseColor("#B388FF"))
+                for ((i, f) in flakes.withIndex()) {
+                    decoPaint.color = colors[i % colors.size]
+                    val y = ((f[1] + phase * 0.006f * f[2]) % 1f) * h
+                    c.drawRect(f[0] * w, y, f[0] * w + 10f, y + 16f, decoPaint)
+                }
+                if (deco == Deco.BIRTHDAY) {
+                    val bx = leftEye.centerX(); val by = leftEye.top - size * 0.02f; val hw = size * 0.12f
+                    val p = Path(); p.moveTo(bx - hw, by); p.lineTo(bx + hw, by); p.lineTo(bx, by - size * 0.25f); p.close()
+                    decoPaint.color = Color.parseColor("#B388FF"); c.drawPath(p, decoPaint)
+                    decoPaint.color = Color.parseColor("#FFD54F"); c.drawCircle(bx, by - size * 0.25f, size * 0.03f, decoPaint)
+                }
+            }
+            else -> {}
+        }
+    }
+
     private var pulseAmt = 0f
 
     /** Piccolo "salto" degli occhi (sul battito della musica). */
@@ -121,6 +177,10 @@ class FaceView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = nu
         var ty = lookY
         if (expression == Expression.THINKING) { tx = 0.6f; ty = -0.5f }
 
+        // Halloween: occhi color zucca
+        eye.color = if (decoNow() == Deco.HALLOWEEN) Color.parseColor("#FF9800") else Color.parseColor("#5FF5E0")
+        glow.color = eye.color; glow.alpha = 60
+        var leftRect: RectF? = null
         for (side in listOf(-1, 1)) {
             val ex = cx + side * (gap / 2 + ew / 2) + tx * size * 0.02f
             val ey = cy + ty * size * 0.02f
@@ -130,6 +190,7 @@ class FaceView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = nu
             val closed = blink.coerceIn(0f, 1f)
             hEye *= (1f - 0.92f * closed)
             val r = RectF(ex - ew / 2, ey - hEye / 2, ex + ew / 2, ey + hEye / 2)
+            if (side == -1) leftRect = RectF(ex - ew / 2, ey - eh / 2, ex + ew / 2, ey + eh / 2)
             val radius = min(ew, hEye) * 0.35f
 
             if (expression == Expression.LOVE) {
@@ -163,6 +224,7 @@ class FaceView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = nu
                 else -> {}
             }
         }
+        leftRect?.let { drawDeco(c, it, size) }
     }
 
     private fun drawHeart(c: Canvas, x: Float, y: Float, s: Float) {

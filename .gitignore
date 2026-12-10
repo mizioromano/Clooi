@@ -8,3 +8,5 @@ __pycache__/
 server/*.onnx
 server/*.bin
 app/src/main/assets/model-it/
+app/src/main/assets/*.task
+app/src/main/assets/*.tflite

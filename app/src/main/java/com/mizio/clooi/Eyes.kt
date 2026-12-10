@@ -160,7 +160,7 @@ class Eyes(private val activity: ComponentActivity) {
     private fun dioptersToCm(d: Float): Double = if (d <= 0.05f) 2000.0 else 100.0 / d
 
     /** Restituisce la foto come JPEG in base64 (lato lungo max 1024 px), oppure null. */
-    suspend fun snapshotBase64(back: Boolean = false): String? {
+    suspend fun snapshotBase64(back: Boolean = false, maxSide: Int = 1024): String? {
         val ic = ensureBound(back) ?: return null
         val bmp: Bitmap = suspendCancellableCoroutine { cont ->
             ic.takePicture(ContextCompat.getMainExecutor(activity), object : ImageCapture.OnImageCapturedCallback() {
@@ -179,10 +179,10 @@ class Eyes(private val activity: ComponentActivity) {
             })
         }
         if (bmp.width < 2) return null
-        val scale = 1024f / max(bmp.width, bmp.height)
+        val scale = maxSide.toFloat() / max(bmp.width, bmp.height)
         val small = if (scale < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true) else bmp
         val out = ByteArrayOutputStream()
-        small.compress(Bitmap.CompressFormat.JPEG, 80, out)
+        small.compress(Bitmap.CompressFormat.JPEG, if (maxSide > 1024) 92 else 80, out)
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 }
