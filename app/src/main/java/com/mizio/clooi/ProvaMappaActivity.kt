@@ -741,6 +741,14 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             val a = Math.toRadians(h + 180 + o)          // la retrocamera guarda all'indietro
             pts += floatArrayOf((d / 1000.0 * kotlin.math.cos(a)).toFloat(), (-d / 1000.0 * kotlin.math.sin(a)).toFloat())
         }
+        // mobili bassi (divano, letto): la colonna alta li vede vicini sopra il pavimento libero. Diventano "parete".
+        for ((h, g) in scans.dropLast(1)) for (k in 0 until 8) {
+            val d = g[k * 8 + 7]
+            if (d <= 0 || d > 500) continue
+            val a = Math.toRadians(h + 180 - ((k + 0.5) / 8 - 0.5) * 45.0)
+            val r = d * 0.94 / 1000.0
+            pts += floatArrayOf((r * kotlin.math.cos(a)).toFloat(), (-r * kotlin.math.sin(a)).toFloat())
+        }
         return pts to mismatch(scans)
     }
 
@@ -806,6 +814,8 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         val g = laser ?: return null
         var m = Int.MAX_VALUE
         for (row in 1..6) for (col in 3..6) { val d = g[row * 8 + col]; if (d in 1 until m) m = d }
+        // colonna più alta (guarda ~20° in su): un divano o un letto bassi li vede presto, prima di infilarcisi sotto
+        for (row in 1..6) { val d = g[row * 8 + 7]; if (d in 1 until 350 && d / 2 < m) m = d / 2 }
         return if (m == Int.MAX_VALUE) null else m
     }
 
@@ -828,7 +838,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             else if (SystemClock.elapsedRealtime() - lastAt > 2500) { why = "bordo o sensore di caduta"; break }
             val odo = abs(robot.odometerCm - odo0)
             val c = laser?.let { centre(it) }
-            if (odo > 25 && c0 != null && c != null && c0 < 3500 && abs(c0 - c) < 30) { why = "bloccato (il laser non vede avvicinarsi niente)"; break }
+            if (odo > 35 && c0 != null && c != null && c0 < 2500 && abs(c0 - c) < 30) { why = "bloccato (il laser non vede avvicinarsi niente)"; break }
         }
         robot.stop()
         delay(300)
@@ -907,6 +917,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         val a = Math.toDegrees(atan2(-dy, dx))
         val k = (((a % 360) + 360) % 360 / 10).toInt() % 36
         val wall = min(room.prof[k], min(room.prof[(k + 1) % 36], room.prof[(k + 35) % 36]))
+        if (wall >= 3.99) return 1.0          // in quella direzione non ha visto niente (porta, corridoio): non è stanza
         return d - wall
     }
 
@@ -930,11 +941,13 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             val stations = ArrayList<DoubleArray>()        // x, y, correzione angolo (rad), errore ICP (cm)
             val rooms = ArrayList<Room>()                  // stanze riconosciute (centro = prima fermata lì)
             var cur: Room? = null
+            val failed = ArrayList<DoubleArray>()         // mete dove non è riuscito ad andare
             val map = ArrayList<FloatArray>()
             val log = StringBuilder()
             try {
                 level()
                 robot.startHeading()
+                robot.floorMode = true
                 var px = 0.0; var py = 0.0; var pth = 0.0
                 for (n in 1..MAX_STATIONS) {
                     Trace.log("MAPPA inizio fermata $n")
@@ -952,7 +965,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     map.addAll(world)
                     stations += doubleArrayOf(px, py, pth, err)
                     // in che stanza sono? se la fermata sta dentro le pareti di una stanza già vista è quella, altrimenti è nuova
-                    val inRoom = rooms.firstOrNull { wallMargin(it, px, py) < -0.2 }
+                    val inRoom = (listOfNotNull(cur) + rooms.sortedBy { hypot(it.ox - px, it.oy - py) }).firstOrNull { wallMargin(it, px, py) < -0.2 }
                     val here = roomProfile(world, px, py)
                     if (inRoom == null) { cur = Room(px, py, here); rooms += cur!! } else { inRoom.stops++; cur = inRoom }
                     val obs = middleObstacles(here)
@@ -978,12 +991,13 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                             val tx = px + go * kotlin.math.cos(Math.toRadians(b)); val ty = py - go * kotlin.math.sin(Math.toRadians(b))
                             if (singleRoom && !insideFirstRoom(rooms[0], tx, ty)) continue
                             if (leave && full.any { wallMargin(it, tx, ty) < 0.1 }) continue
+                            if (failed.any { hypot(it[0] - tx, it[1] - ty) < 0.5 }) continue
                             val novelty = stations.minOf { hypot(it[0] - tx, it[1] - ty) }
                             if (novelty > bestScore) { bestScore = novelty; bestB = b; bestGo = go }
                         }
                         return doubleArrayOf(bestB, bestScore, bestGo)
                     }
-                    var pk = if (!singleRoom && cur!!.stops >= cur!!.limit) pick(3.0, leave = true) else doubleArrayOf(0.0, 0.0, 0.0)
+                    var pk = if (!singleRoom && cur!!.stops >= cur!!.limit) pick(2.0, leave = true) else doubleArrayOf(0.0, 0.0, 0.0)
                     if (pk[1] < 0.45) {
                         if (!singleRoom && cur!!.stops >= cur!!.limit) log.appendLine("Fermata $n: non vedo porte libere da qui, faccio un'altra fermata in questa stanza")
                         pk = if (!singleRoom && cur!!.stops >= cur!!.limit + 2) doubleArrayOf(0.0, 0.0, 0.0) else pick(0.9, leave = false)
@@ -999,6 +1013,10 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     val h2 = robot.heading - Math.toDegrees(pth)
                     val done = kotlinx.coroutines.withTimeout(30_000L + (bestGo * 20_000).toLong()) { driveBack(bestGo * 100) } / 100
                     val dir = Math.toRadians(h2 + 180)
+                    if (done < 0.2) {
+                        failed += doubleArrayOf(px + bestGo * kotlin.math.cos(Math.toRadians(bestB)), py - bestGo * kotlin.math.sin(Math.toRadians(bestB)))
+                        log.appendLine("Fermata $n: non sono riuscito ad andare di là (${(done * 100).toInt()} cm), la prossima volta provo altrove")
+                    }
                     px += done * kotlin.math.cos(dir); py -= done * kotlin.math.sin(dir)
                 }
                 saveLaserMap(stations, map)
@@ -1014,6 +1032,8 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 robot.stop()
                 if (map.isNotEmpty()) saveLaserMap(stations, map)
                 say("Mappa interrotta: ${e.message}\n$log")
+            } finally {
+                robot.floorMode = false
             }
         }
     }
