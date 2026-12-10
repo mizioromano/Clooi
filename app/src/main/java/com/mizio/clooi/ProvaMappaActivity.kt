@@ -165,6 +165,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         col.addView(info)
         col.addView(button("▶ Prova 1: quadrato di 1 m e ritorno") { startSquare() })
         col.addView(button("▶ Prova 3: giro panoramico col laser") { startPanorama() })
+        col.addView(button("▶ Prova 4: due fermate col laser") { startTwoStations() })
         col.addView(button("■ Ferma") { stopTest("fermata da te") })
         val heads = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         heads.addView(button("Testa ▲") { setHead(head - 15) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -666,7 +667,10 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
     }
 
     // =====================================================================================
-    // Prova 3: giro panoramico col solo laser + giroscopio (niente ARCore)
+    // Prove 3 e 4: solo laser + giroscopio (niente ARCore)
+    //
+    // Dalla prova 3 del 10/12: nella griglia le COLONNE sono la verticale (0-2 guardano il pavimento) e le RIGHE
+    // l'orizzontale, con il verso invertito. Le colonne 4 e 5 guardano appena sopra l'orizzonte: pareti e mobili.
 
     /** Mediana delle ultime griglie del laser, presa a robot fermo. */
     private suspend fun medianGrid(): IntArray? {
@@ -679,26 +683,19 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
     }
 
-    /**
-     * Le 8 distanze "orizzontali" (righe centrali) di una griglia con il loro angolo rispetto al centro, in gradi.
-     * variant: 0/1 = colonne orizzontali (segno +/−), 2/3 = righe orizzontali (segno +/−): il verso del sensore
-     * non è documentato, quindi si sceglie quello in cui i giri consecutivi combaciano meglio.
-     */
-    private fun horizontal(g: IntArray, variant: Int): List<Pair<Double, Int>> {
-        val sign = if (variant % 2 == 0) 1.0 else -1.0
-        return (0 until 8).map { k ->
-            val a = if (variant < 2) g[3 * 8 + k] else g[k * 8 + 3]
-            val b = if (variant < 2) g[4 * 8 + k] else g[k * 8 + 4]
-            val d = when { a > 0 && b > 0 -> (a + b) / 2; a > 0 -> a; else -> b }
-            sign * ((k + 0.5) / 8 - 0.5) * 45.0 to d
-        }
+    /** Le 8 distanze orizzontali (mm) di una griglia, con il loro angolo rispetto al centro (gradi, antiorario). */
+    private fun horizontal(g: IntArray): List<Pair<Double, Int>> = (0 until 8).map { k ->
+        val a = g[k * 8 + 4]; val b = g[k * 8 + 5]
+        val d = when { a > 0 && b > 0 -> min(a, b); a > 0 -> a; else -> b }
+        -((k + 0.5) / 8 - 0.5) * 45.0 to d
     }
 
-    private fun mismatch(scans: List<Pair<Double, IntArray>>, variant: Int): Double {
+    /** Quanto combaciano le fermate vicine di un giro (0 = perfetto). */
+    private fun mismatch(scans: List<Pair<Double, IntArray>>): Double {
         var sum = 0.0; var n = 0
         for (i in 1 until scans.size) {
-            val prev = horizontal(scans[i - 1].second, variant).map { (o, d) -> norm(scans[i - 1].first + o) to d }
-            for ((o, d) in horizontal(scans[i].second, variant)) {
+            val prev = horizontal(scans[i - 1].second).map { (o, d) -> norm(scans[i - 1].first + o) to d }
+            for ((o, d) in horizontal(scans[i].second)) {
                 if (d <= 0) continue
                 val a = norm(scans[i].first + o)
                 val m = prev.filter { it.second > 0 }.minByOrNull { abs(norm(it.first - a)) } ?: continue
@@ -709,6 +706,40 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         return if (n == 0) 9.0 else sum / n
     }
 
+    /** Distanza al centro (mm) nella direzione in cui guarda la retrocamera, dalle zone centrali. */
+    private fun centre(g: IntArray): Int? {
+        val v = listOf(3 * 8 + 4, 4 * 8 + 4, 3 * 8 + 5, 4 * 8 + 5).map { g[it] }.filter { it > 0 }.sorted()
+        return if (v.isEmpty()) null else v[v.size / 2]
+    }
+
+    private suspend fun waitTurn() {
+        delay(200)
+        val t0 = SystemClock.elapsedRealtime()
+        while (robot.moving && SystemClock.elapsedRealtime() - t0 < 12_000) delay(60)
+    }
+
+    /**
+     * Giro di 360° a passi di 30°: punti (metri) intorno al robot, nel sistema della prova (angoli dal giroscopio).
+     * Restituisce anche i dati grezzi per il registro.
+     */
+    private suspend fun scan360(label: String): Pair<List<FloatArray>, Double> {
+        val scans = ArrayList<Pair<Double, IntArray>>()
+        for (i in 0..12) {
+            say("$label: ${i * 30}° di 360…")
+            val g = medianGrid() ?: throw IllegalStateException("il laser non risponde")
+            scans += robot.heading to g
+            Trace.log("PANO h=${"%.1f".format(robot.heading)} " + g.joinToString(","))
+            if (i < 12) { robot.turnDegrees(30.0, right = false); waitTurn() }
+        }
+        val pts = ArrayList<FloatArray>()
+        for ((h, g) in scans.dropLast(1)) for ((o, d) in horizontal(g)) {
+            if (d <= 0 || d > 4000) continue
+            val a = Math.toRadians(h + 180 + o)          // la retrocamera guarda all'indietro
+            pts += floatArrayOf((d / 1000.0 * kotlin.math.cos(a)).toFloat(), (-d / 1000.0 * kotlin.math.sin(a)).toFloat())
+        }
+        return pts to mismatch(scans)
+    }
+
     private fun startPanorama() {
         if (job?.isActive == true) return
         if (!robot.isReady) { say("Il robot non è collegato: torna alla faccia, aspetta che si colleghi e riprova."); return }
@@ -716,39 +747,11 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             try {
                 level()
                 robot.startHeading()
-                val scans = ArrayList<Pair<Double, IntArray>>()
-                for (i in 0..12) {
-                    say("Giro panoramico: ${i * 30}° di 360…")
-                    val g = medianGrid() ?: throw IllegalStateException("il laser non risponde")
-                    scans += robot.heading to g
-                    Trace.log("PANO h=${"%.1f".format(robot.heading)} " + g.joinToString(","))
-                    if (i < 12) {
-                        robot.turnDegrees(30.0, right = false)
-                        delay(200)
-                        val t0 = SystemClock.elapsedRealtime()
-                        while (robot.moving && SystemClock.elapsedRealtime() - t0 < 12_000) delay(60)
-                    }
-                }
-                val scores = (0 until 4).map { mismatch(scans, it) }
-                val best = scores.indices.minBy { scores[it] }
-                val pts = ArrayList<FloatArray>()
-                for ((h, g) in scans.dropLast(1)) for ((o, d) in horizontal(g, best)) {
-                    if (d <= 0 || d > 4000) continue
-                    // la retrocamera guarda all'indietro: direzione = muso + 180°
-                    val a = Math.toRadians(h + 180 + o)
-                    pts += floatArrayOf((d / 1000.0 * kotlin.math.cos(a)).toFloat(), (-d / 1000.0 * kotlin.math.sin(a)).toFloat())
-                }
+                val (pts, mm) = scan360("Giro panoramico")
                 mapView.showScan(pts)
-                val turned = scans.last().first - scans.first().first
-                val closure = horizontal(scans.last().second, best).zip(horizontal(scans.first().second, best))
-                    .filter { it.first.second > 0 && it.second.second > 0 }
-                    .map { abs(it.first.second - it.second.second) / 10 }
-                Trace.log("PANO scelte=${scores.joinToString { "%.3f".format(it) }} migliore=$best")
-                say("Giro panoramico finito.\n" +
-                    "Giroscopio: girato ${turned.toInt()}° (dovrebbe essere 360).\n" +
-                    "Combaciamento tra foto vicine: ${"%.0f".format(scores[best] * 100)}% di differenza (sotto 10% è buono).\n" +
-                    "Stessa direzione all'inizio e alla fine: differenza ${closure.sortedBy { it }.getOrNull(closure.size / 2) ?: "?"} cm.\n" +
-                    "Guarda la mappa: i punti rossi dovrebbero disegnare le pareti e i mobili intorno al robot. Fai una foto dello schermo, poi «Copia i risultati».")
+                say("Giro panoramico finito.\nGiroscopio: girato ${robot.heading.toInt()}° (dovrebbe essere 360).\n" +
+                    "Combaciamento tra fermate vicine: ${"%.0f".format(mm * 100)}% di differenza (sotto 10% è buono).\n" +
+                    "I punti rossi dovrebbero disegnare pareti e mobili intorno al robot. Fai una foto dello schermo, poi «Copia i risultati».")
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -758,6 +761,95 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
     }
 
+    /**
+     * Allinea i punti [b] (visti dalla seconda fermata) a quelli [a] (prima fermata) partendo da [guess]
+     * = (x, y, angolo in radianti) della seconda fermata. ICP 2D: coppie al punto più vicino, poi la
+     * rototraslazione migliore, ripetuto. Restituisce (x, y, angolo, errore medio in cm, coppie usate).
+     */
+    private fun icp(a: List<FloatArray>, b: List<FloatArray>, guess: DoubleArray): DoubleArray {
+        var tx = guess[0]; var ty = guess[1]; var th = guess[2]
+        var err = 0.0; var used = 0
+        for (iter in 0 until 40) {
+            val maxD = if (iter < 10) 0.5 else if (iter < 25) 0.25 else 0.12
+            val c = kotlin.math.cos(th); val s = kotlin.math.sin(th)
+            val px = ArrayList<Double>(); val py = ArrayList<Double>(); val qx = ArrayList<Double>(); val qy = ArrayList<Double>()
+            var e = 0.0
+            for (p in b) {
+                val x = c * p[0] - s * p[1] + tx; val y = s * p[0] + c * p[1] + ty
+                var best = Double.MAX_VALUE; var bx = 0.0; var by = 0.0
+                for (q in a) { val d = (q[0] - x) * (q[0] - x) + (q[1] - y) * (q[1] - y); if (d < best) { best = d; bx = q[0].toDouble(); by = q[1].toDouble() } }
+                if (sqrt(best) > maxD) continue
+                px += p[0].toDouble(); py += p[1].toDouble(); qx += bx; qy += by; e += sqrt(best)
+            }
+            used = px.size
+            if (used < 8) break
+            err = e / used
+            val mpx = px.average(); val mpy = py.average(); val mqx = qx.average(); val mqy = qy.average()
+            var sxx = 0.0; var sxy = 0.0
+            for (i in px.indices) {
+                val ux = px[i] - mpx; val uy = py[i] - mpy; val vx = qx[i] - mqx; val vy = qy[i] - mqy
+                sxx += ux * vx + uy * vy; sxy += ux * vy - uy * vx
+            }
+            th = atan2(sxy, sxx)
+            val c2 = kotlin.math.cos(th); val s2 = kotlin.math.sin(th)
+            tx = mqx - (c2 * mpx - s2 * mpy); ty = mqy - (s2 * mpx + c2 * mpy)
+        }
+        return doubleArrayOf(tx, ty, th, err * 100, used.toDouble())
+    }
+
+    /** Prova 4: giro alla fermata A, retromarcia di ~50 cm, giro alla fermata B, poi si allineano i due giri. */
+    private fun startTwoStations() {
+        if (job?.isActive == true) return
+        if (!robot.isReady) { say("Il robot non è collegato: torna alla faccia, aspetta che si colleghi e riprova."); return }
+        job = lifecycleScope.launch {
+            try {
+                level()
+                robot.startHeading()
+                val (a, mmA) = scan360("Fermata A")
+                val g0 = medianGrid()
+                val before = g0?.let { centre(it) }
+                val h = robot.heading
+                say("Retromarcia di circa 50 cm…")
+                val odo0 = robot.odometerCm
+                var lastOdo = odo0; var lastAt = SystemClock.elapsedRealtime()
+                while (abs(robot.odometerCm - odo0) < 50) {
+                    robot.move(-55, 0, 0.3, raw = true)
+                    delay(100)
+                    if (abs(robot.odometerCm - lastOdo) > 0.5) { lastOdo = robot.odometerCm; lastAt = SystemClock.elapsedRealtime() }
+                    else if (SystemClock.elapsedRealtime() - lastAt > 2500) break      // bordo o ostacolo: si ferma lì
+                }
+                robot.stop()
+                val timeCm = abs(robot.odometerCm - odo0)
+                val g1 = medianGrid()
+                val after = g1?.let { centre(it) }
+                val turnedWhileMoving = robot.heading - h
+                val (bLocal, mmB) = scan360("Fermata B")
+                // stima iniziale: ruote (tempo) lungo la direzione di retromarcia, rotazione 0 (gli angoli sono già del giroscopio)
+                val dir = Math.toRadians(h + 180)
+                val guess = doubleArrayOf(timeCm / 100 * kotlin.math.cos(dir), -timeCm / 100 * kotlin.math.sin(dir), 0.0)
+                val r = icp(a, bLocal, guess)
+                val icpCm = hypot(r[0], r[1]) * 100
+                val laserCm = if (before != null && after != null && before < 3800) (before - after) / 10.0 else null
+                val c = kotlin.math.cos(r[2]); val s = kotlin.math.sin(r[2])
+                val bWorld = bLocal.map { p -> floatArrayOf((c * p[0] - s * p[1] + r[0]).toFloat(), (s * p[0] + c * p[1] + r[1]).toFloat()) }
+                mapView.showScan(a, bWorld, listOf(floatArrayOf(0f, 0f), floatArrayOf(r[0].toFloat(), r[1].toFloat())))
+                val report = "Due fermate finite.\n" +
+                    "Spostamento secondo le ruote (tempo): ${timeCm.toInt()} cm\n" +
+                    "Secondo il laser al centro: ${laserCm?.let { "${it.toInt()} cm" } ?: "— (niente davanti entro 4 m)"}\n" +
+                    "Secondo l'allineamento dei due giri: ${icpCm.toInt()} cm, rotazione corretta ${"%.1f".format(Math.toDegrees(r[2]))}°\n" +
+                    "Errore medio dell'allineamento: ${"%.1f".format(r[3])} cm su ${r[4].toInt()} punti\n" +
+                    "Combaciamento interno: A ${"%.0f".format(mmA * 100)}%, B ${"%.0f".format(mmB * 100)}%; giro durante la retromarcia ${"%.1f".format(turnedWhileMoving)}°\n\n" +
+                    "Misura col metro quanto si è spostato davvero (dal nastro alla nuova posizione delle ruote) e scrivilo nella chat con «Copia i risultati». " +
+                    "Rosso = fermata A, azzurro = fermata B: se le pareti si sovrappongono la mappa funziona."
+                say(report)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                robot.stop()
+                say("Prova 4 non riuscita: ${e.message}")
+            }
+        }
+    }
     // =====================================================================================
 
     /** Mappa vista dall'alto: percorso (azzurro), via (verde), ostacoli visti dal laser (rosso), griglia ogni 50 cm. */
@@ -768,11 +860,16 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         private var scanMode = false
 
         /** Mostra un giro panoramico: robot al centro, punti del laser intorno. */
-        fun showScan(pts: List<FloatArray>) {
+        private val second = ArrayList<FloatArray>()
+        private val dot2 = Paint().apply { color = Color.parseColor("#4FA8FF"); isAntiAlias = true }
+
+        /** Mostra uno o due giri: punti rossi (fermata A), azzurri (fermata B), percorso tra le fermate. */
+        fun showScan(pts: List<FloatArray>, pts2: List<FloatArray> = emptyList(), path: List<FloatArray> = listOf(floatArrayOf(0f, 0f))) {
             scanMode = true
-            track.clear(); obstacles.clear()
-            track += floatArrayOf(0f, 0f)
+            track.clear(); obstacles.clear(); second.clear()
+            track.addAll(path)
             obstacles.addAll(pts)
+            second.addAll(pts2)
             invalidate()
         }
         private val grid = Paint().apply { color = Color.parseColor("#33FFFFFF"); strokeWidth = 1f }
@@ -792,11 +889,11 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             obstacles.addAll(pts)
             while (obstacles.size > 4000) obstacles.removeAt(0)
         }
-        fun clearTrack() { scanMode = false; track.clear(); obstacles.clear() }
+        fun clearTrack() { scanMode = false; track.clear(); obstacles.clear(); second.clear() }
 
         override fun onDraw(c: Canvas) {
             c.drawColor(Color.parseColor("#0B0F14"))
-            val all = track + obstacles
+            val all = track + obstacles + second
             val cx = if (track.isEmpty()) 0f else track.first()[0]
             val cz = if (track.isEmpty()) 0f else track.first()[1]
             var span = 1.0f
@@ -811,7 +908,8 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 c.drawLine(0f, sy(cz + g), width.toFloat(), sy(cz + g), grid)
                 g += 0.5f
             }
-            for (p in obstacles) c.drawCircle(sx(p[0]), sy(p[1]), 3f, dot)
+            for (p in obstacles) c.drawCircle(sx(p[0]), sy(p[1]), 4f, dot)
+            for (p in second) c.drawCircle(sx(p[0]), sy(p[1]), 4f, dot2)
             for (i in 1 until track.size) c.drawLine(sx(track[i - 1][0]), sy(track[i - 1][1]), sx(track[i][0]), sy(track[i][1]), line)
             track.firstOrNull()?.let { c.drawCircle(sx(it[0]), sy(it[1]), 10f, startP) }
             track.lastOrNull()?.let { c.drawCircle(sx(it[0]), sy(it[1]), 8f, line) }
