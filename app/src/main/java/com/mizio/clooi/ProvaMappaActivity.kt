@@ -169,6 +169,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         col.addView(button("▶ Prova 4: due fermate col laser") { startTwoStations() })
         col.addView(button("▶ Prova 5: mappa di questa stanza") { startRoomMap(singleRoom = true) })
         col.addView(button("▶ Prova 6: mappa di tutta la casa") { startRoomMap(singleRoom = false) })
+        col.addView(button("🔍 Rianalizza l'ultima mappa (porte)") { reanalyze() })
         col.addView(button("■ Ferma") { stopTest("fermata da te") })
         val heads = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         heads.addView(button("Testa ▲") { setHead(head - 15) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -962,7 +963,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 val pr = at[rk] ?: continue
                 if (r[rk] > 3.5 || gap.any { it < r[rk] + 1.0 }) continue
                 val w = hypot((pl[0] - pr[0]).toDouble(), (pl[1] - pr[1]).toDouble())
-                if (w !in 0.65..1.1) continue
+                if (w !in 0.55..1.3) continue
                 // una porta sta in un muro: oltre ciascuno stipite, sulla stessa linea, il muro continua (30 e 50 cm più in là)
                 val ux = (pr[0] - pl[0]) / w; val uy = (pr[1] - pl[1]) / w
                 val leftWall = wallAt(pl[0] - 0.3 * ux, pl[1] - 0.3 * uy) && wallAt(pl[0] - 0.5 * ux, pl[1] - 0.5 * uy)
@@ -1051,11 +1052,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     val dn = findDoors(world, px, py, map); val on = findMiddleObstacles(world, px, py)
                     doorsSeen += dn; obstSeen += on
                     val doors = merge(doorsSeen, 0.5); val obst = merge(obstSeen, 0.5)
-                    val labels = ArrayList<TopView.Label>()
-                    stations.forEachIndexed { i, st -> labels += TopView.Label(st[0].toFloat(), st[1].toFloat(), "${i + 1}", Color.parseColor("#7CFC7C")) }
-                    doors.forEach { labels += TopView.Label(it[0], it[1], if (it[2] > 1f) "porta ×${it[2].toInt()}" else "porta?", Color.parseColor("#FFD54F")) }
-                    obst.forEach { labels += TopView.Label(it[0], it[1], "ostacolo", Color.parseColor("#4FA8FF")) }
-                    mapView.setLabels(labels)
+                    mapView.setLabels(mapLabels(stations, doors, obst))
                     Trace.log("MAPPA fermata $n porte viste ${dn.joinToString(" ") { "(${(it[0] * 100).toInt()},${(it[1] * 100).toInt()} larga ${(it[2] * 100).toInt()})" }} ostacoli ${on.size}; in tutto porte ${doors.size}, ostacoli ${obst.size}")
                     Trace.log("MAPPA fermata $n x=${"%.2f".format(px)} y=${"%.2f".format(py)} th=${"%.1f".format(Math.toDegrees(pth))} err=${"%.1f".format(err)}")
                     if (n == MAX_STATIONS) { log.appendLine("Raggiunto il massimo di $MAX_STATIONS fermate."); break }
@@ -1121,6 +1118,39 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 tts?.speak(text, android.speech.tts.TextToSpeech.QUEUE_ADD, null, "clooi")
             }
         }
+    }
+
+    private fun mapLabels(stations: List<DoubleArray>, doors: List<FloatArray>, obst: List<FloatArray>): List<TopView.Label> {
+        val labels = ArrayList<TopView.Label>()
+        stations.forEachIndexed { i, st -> labels += TopView.Label(st[0].toFloat(), st[1].toFloat(), "${i + 1}", Color.parseColor("#7CFC7C")) }
+        doors.forEach { labels += TopView.Label(it[0], it[1], if (it[2] > 1f) "porta ×${it[2].toInt()}" else "porta?", Color.parseColor("#FFD54F")) }
+        obst.forEach { labels += TopView.Label(it[0], it[1], "ostacolo", Color.parseColor("#4FA8FF")) }
+        return labels
+    }
+
+    /** Rifà il riconoscimento delle porte sull'ultima mappa salvata, senza muovere il robot. */
+    private fun reanalyze() {
+        if (job?.isActive == true) return
+        try {
+            val j = org.json.JSONObject(java.io.File(filesDir, "laser_map.json").readText())
+            val f = j.getJSONArray("fermate"); val pa = j.getJSONArray("punti")
+            val stations = (0 until f.length()).map { val a = f.getJSONArray(it); doubleArrayOf(a.getDouble(0), a.getDouble(1), a.getDouble(2)) }
+            val map = (0 until pa.length()).map { val a = pa.getJSONArray(it); floatArrayOf(a.getDouble(0).toFloat(), a.getDouble(1).toFloat()) }
+            val sb = StringBuilder("Rianalisi dell'ultima mappa: ${stations.size} fermate, ${map.size} punti.\n")
+            val seen = ArrayList<FloatArray>()
+            stations.forEachIndexed { i, st ->
+                val near = map.filter { hypot(it[0] - st[0], it[1] - st[1]) < 4.0 }
+                val d = findDoors(near, st[0], st[1], map)
+                seen += d
+                sb.appendLine("Fermata ${i + 1}: " + if (d.isEmpty()) "nessuna porta" else d.joinToString(" ") { "porta x=${(it[0] * 100).toInt()} y=${(it[1] * 100).toInt()} larga ${(it[2] * 100).toInt()} cm" })
+            }
+            val doors = merge(seen, 0.5)
+            mapView.showScan(map, emptyList(), stations.map { floatArrayOf(it[0].toFloat(), it[1].toFloat()) })
+            mapView.setLabels(mapLabels(stations, doors, emptyList()))
+            sb.appendLine("In tutto ${doors.size} porte.")
+            Trace.log("RIANALISI " + sb.toString().replace("\n", " | "))
+            say(sb.toString())
+        } catch (e: Exception) { say("Non trovo una mappa salvata: ${e.message}") }
     }
 
     private fun saveLaserMap(stations: List<DoubleArray>, pts: List<FloatArray>) {
