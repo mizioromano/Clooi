@@ -146,6 +146,17 @@ class Eyes(private val activity: ComponentActivity) {
         return kotlinx.coroutines.withTimeoutOrNull(1500) { d.await() }
     }
 
+    /** Lunghezza focale in pixel per un'immagine larga [imageWidth] (lato lungo), dalla fotocamera attiva. */
+    fun focalPx(imageWidth: Int): Double? {
+        val cam = camera ?: return null
+        return try {
+            val info = Camera2CameraInfo.from(cam.cameraInfo)
+            val f = info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: return null
+            val size = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return null
+            f / max(size.width, size.height) * imageWidth.toDouble()
+        } catch (_: Exception) { null }
+    }
+
     private fun dioptersToCm(d: Float): Double = if (d <= 0.05f) 2000.0 else 100.0 / d
 
     /** Restituisce la foto come JPEG in base64 (lato lungo max 1024 px), oppure null. */

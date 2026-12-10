@@ -151,6 +151,7 @@ class MainActivity : ComponentActivity(), Body {
         hideBars()
         refreshStatus()
         if (started && !nano.available && !nanoChecking) checkNano()
+        if (started && prefs.pendingCalibration) { prefs.pendingCalibration = false; main.postDelayed({ startCalibration() }, 800) }
     }
 
     private var nanoChecking = false
@@ -217,6 +218,7 @@ class MainActivity : ComponentActivity(), Body {
         stopDancing()
         if (mapJob?.isActive == true) { mapJob?.cancel(); caption.text = "Mappatura interrotta" }
         navJob?.cancel()
+        calibJob?.cancel()
         voice.stop()
         robot.stop()
         lastActivity = SystemClock.elapsedRealtime()
@@ -256,6 +258,9 @@ class MainActivity : ComponentActivity(), Body {
         if (Regex("\\bball(a|iamo)\\b").containsMatchIn(lower) &&
             Regex("tempo|ritmo|musica|canzone|questa|pezzo").containsMatchIn(lower)) {
             startDancing(null); return
+        }
+        if (Regex("\\b(calibrati|calibrarti|autocalibra|auto calibra|calibrazione automatica|auto calibrazione|autocalibrazione)\\b").containsMatchIn(lower)) {
+            startCalibration(); return
         }
         if (memoryCommand(lower, text)) return
         if (correction(lower)) return
@@ -587,10 +592,28 @@ class MainActivity : ComponentActivity(), Body {
 
     // ================= Memoria e iniziativa =================
 
+    // ================= Auto-calibrazione col marker =================
+
+    private var calibJob: Job? = null
+
+    private fun startCalibration() {
+        if (calibJob?.isActive == true) return
+        if (!robot.isReady) { say("Per calibrarmi devo avere il corpo collegato.", Expression.SAD); return }
+        calibJob = lifecycleScope.launch {
+            say("Ok, mi calibro col foglio del codice. Lasciami fare.", Expression.HAPPY)
+            kotlinx.coroutines.delay(3000)
+            face.expression = Expression.THINKING
+            val msg = try {
+                Calibrator(robot, prefs, { eyes.grabFrame(back = true, maxSide = 1280) }, { w -> eyes.focalPx(w) }) { s -> caption.text = s }.run()
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { "Qualcosa è andato storto durante la calibrazione." }
+            say(msg, if (msg.startsWith("Calibrazione finita")) Expression.HAPPY else Expression.CONFUSED)
+        }
+    }
+
     private fun canWatch(): Boolean =
         prefs.faceWatch && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
             !voice.speaking && !ears.listening && !listenPending && thinkingJob?.isActive != true &&
-            mapJob?.isActive != true && scoutJob?.isActive != true && navJob?.isActive != true && !dancer.running
+            mapJob?.isActive != true && calibJob?.isActive != true && scoutJob?.isActive != true && navJob?.isActive != true && !dancer.running
 
     private fun setupWatcher() {
         watcher.onFace = { x, y, _ ->

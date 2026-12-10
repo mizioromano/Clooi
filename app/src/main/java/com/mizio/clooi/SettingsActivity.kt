@@ -112,6 +112,9 @@ class SettingsActivity : ComponentActivity() {
         switch("Giri precisi col giroscopio del telefono (consigliato)", prefs.useGyro) { prefs.useGyro = it }
         note("Gradi al secondo quando gira (usato solo senza giroscopio):")
         edit("%.0f".format(prefs.degPerSec), "90") { v -> v.replace(',', '.').toFloatOrNull()?.takeIf { it > 0 }?.let { prefs.degPerSec = it } }
+        button("🎯 Auto-calibrazione col foglio QR") { prefs.pendingCalibration = true; finish() }
+        note("Lato del quadrato QR stampato (cm):")
+        edit("%.1f".format(prefs.markerCm), "15") { v -> v.replace(',', '.').toFloatOrNull()?.takeIf { it > 2 }?.let { prefs.markerCm = it } }
         button("Prova: avanti 50 cm") { LooiBle.get(this).play(Gesture.FORWARD, null, 50.0, null) }
         button("Prova: gira a destra 90°") { LooiBle.get(this).play(Gesture.TURN_RIGHT, null, null, 90.0) }
         note("Calibrazione guidata e correzione dell'ultima misura: nel Telecomando qui sotto.")

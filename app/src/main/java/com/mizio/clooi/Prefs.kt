@@ -125,6 +125,16 @@ class Prefs(ctx: Context) {
         get() = sp.getFloat("turnOvershoot", 5f)
         set(v) = sp.edit().putFloat("turnOvershoot", v).apply()
 
+    /** Lato del marker QR stampato (cm). */
+    var markerCm: Float
+        get() = sp.getFloat("markerCm", 15f)
+        set(v) = sp.edit().putFloat("markerCm", v).apply()
+
+    /** Richiesta di auto-calibrazione partita dalle impostazioni. */
+    var pendingCalibration: Boolean
+        get() = sp.getBoolean("pendingCalib", false)
+        set(v) = sp.edit().putBoolean("pendingCalib", v).apply()
+
     /** Velocità massima delle ruote (10–127). */
     var maxSpeed: Int
         get() = sp.getInt("maxSpeed", 100)
