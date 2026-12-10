@@ -20,6 +20,8 @@ class Navigator(
 ) {
     /** true = viaggia in retromarcia con la retrocamera e il laser; false = in avanti con la frontale. */
     var rearMode = distanceAhead != null
+    /** true = la misura dello spazio libero è affidabile (IA che guarda il pavimento): se è poco, aggira. */
+    var trustFree = false
     private val rear get() = rearMode && distanceAhead != null
 
     private suspend fun waitStill(timeoutMs: Long = 15_000) {
@@ -89,9 +91,9 @@ class Navigator(
             val free = freeAhead()
             // il laser accorcia il tratto ma non blocca da solo (può misurare il pavimento o un riflesso):
             // bloccato vuol dire solo che non si è mosso davvero
-            if (free != null) seg = maxOf(15.0, min(seg, free - 35))
+            if (free != null) seg = if (trustFree) min(seg, free - 25) else maxOf(15.0, min(seg, free - 35))
             Trace.log("NAV dist=${dist.toInt()} bearing=${bearing.toInt()} heading=${robot.heading.toInt()} laser=${free?.toInt()} tratto=${seg.toInt()}")
-            var blocked = false
+            var blocked = trustFree && seg < 10
             if (!blocked) {
                 val moved = advance(seg)
                 blocked = moved < seg * 0.5

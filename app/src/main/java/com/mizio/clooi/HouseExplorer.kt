@@ -44,7 +44,24 @@ class HouseExplorer(
         if (n.isEmpty()) return null
         return rooms.firstOrNull { val r = normRoom(it.name); r == n || r.startsWith(n) || n.startsWith(r) }
     }
-    private val nav = Navigator(robot, status, distanceAhead)
+    private val FLOOR_PROMPT = """
+        Foto dalla fotocamera posteriore di un robot alto 15 cm, inclinata verso il pavimento nella direzione in cui sta per muoversi:
+        la parte bassa della foto è a ~10 cm dal robot, la parte alta a ~2 m. Rispondi SOLO con JSON: {"spazio_libero_cm":120}
+        = distanza fino al primo ostacolo sul pavimento (mobile, muro, oggetto, gradino che sale); 250 se è libero.
+        Un tappeto basso o il passaggio da tappeto a pavimento NON sono ostacoli.
+    """.trimIndent()
+
+    /** Spazio libero sul pavimento nella direzione di marcia (retromarcia), visto dall'IA nella foto posteriore. */
+    private suspend fun floorFree(): Double? {
+        val img = camFrame(true) ?: return null
+        val raw = try { visionOne(img, FLOOR_PROMPT) } catch (_: Exception) { return null }
+        val v = try { JSONObject(raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1)).optDouble("spazio_libero_cm", Double.NaN) } catch (_: Exception) { Double.NaN }
+        Trace.log("PAVIMENTO libero = ${if (v.isNaN()) "?" else v.toInt()} cm")
+        return if (v.isNaN()) null else v
+    }
+
+    // viaggia in retromarcia: la posteriore guarda il pavimento dove va e l'IA dice quanto è libero
+    private val nav = Navigator(robot, status, { floorFree() }).also { it.trustFree = true }
 
     /**
      * Quale fotocamera usare. Sul LOOI il telefono è inclinato all'indietro: se la testa non riesce a raddrizzarlo
@@ -52,8 +69,6 @@ class HouseExplorer(
      * porte, finestre e mobili. Si decide misurando l'inclinazione vera.
      */
     private var useRear = true
-    private suspend fun rearFrame(): String? = camFrame(useRear)
-    private val camOffset get() = if (useRear) 180.0 else 0.0
 
     var rooms = ArrayList<RoomMap>(); private set
     var reason = ""; private set
@@ -86,7 +101,7 @@ class HouseExplorer(
     private data class DoorView(val visible: Boolean, val open: Boolean, val x: Double, val dist: Double)
 
     private suspend fun lookDoor(): DoorView? {
-        val img = rearFrame() ?: return null
+        val img = camFrame(false) ?: return null   // frontale: vede stipiti e architravi
         val raw = try { visionOne(img, DOOR_PROMPT) } catch (_: Exception) { return null }
         val j = try { JSONObject(raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) } catch (_: Exception) { return null }
         return DoorView(j.optBoolean("visibile"), j.optBoolean("aperta", true),
@@ -94,50 +109,52 @@ class HouseExplorer(
             j.optDouble("distanza_cm", 150.0).let { if (it.isNaN()) 150.0 else it.coerceIn(20.0, 800.0) })
     }
 
+
+    /** Gira la faccia (frontale) verso [bearing]. */
+    private suspend fun faceFront(bearing: Double) {
+        val d = norm180(bearing - robot.heading)
+        if (abs(d) > 3) { robot.turnDegrees(abs(d), right = d < 0); waitStill() }
+    }
+
     /**
-     * Passa la porta guardandola: si gira verso dove la mappa dice che c'è, la cerca con la retrocamera
-     * (se non la vede gira un po' a destra e sinistra), si allinea, si avvicina a tratti ricontrollando,
-     * e quando è vicino la attraversa in retromarcia controllando lo spazio col laser.
+     * Passa la porta: la cerca con la frontale (che vede lo stipite), calcola dov'è, ci va in retromarcia
+     * controllando il pavimento con la posteriore, ricontrolla; quando è vicino la attraversa e prosegue.
      */
     private suspend fun crossDoor(room: RoomMap, dx: Double, dy: Double): Boolean {
-        val bearing0 = Math.toDegrees(atan2(dy - robot.poseY, dx - robot.poseX))
-        nav.face(bearing0)
+        var bearing = Math.toDegrees(atan2(dy - robot.poseY, dx - robot.poseX))
+        var dist = hypot(dx - robot.poseX, dy - robot.poseY)
         var close = false
-        var misses = 0
-        var scan = 0
-        val scanAngles = listOf(25.0, -50.0, 75.0, -100.0)
-        repeat(8) {
+        val scanAngles = listOf(0.0, 30.0, -30.0, 60.0, -60.0)
+        repeat(5) { attempt ->
             if (close) return@repeat
-            status("Cerco la porta…")
-            val v = lookDoor()
-            Trace.log("PORTA vista=${v?.visible} aperta=${v?.open} x=${v?.x} dist=${v?.dist?.toInt()}")
-            if (v == null || !v.visible) {
-                misses++
-                if (scan >= scanAngles.size) { doorProblems += "non ho più visto una porta"; return false }
-                val a = scanAngles[scan++]
-                robot.turnDegrees(abs(a), right = a < 0); waitStill()
-                return@repeat
+            // cerca la porta con la frontale, provando qualche angolo attorno a dove dovrebbe essere
+            var v: DoorView? = null
+            for (a in scanAngles) {
+                faceFront(bearing + a)
+                status("Cerco la porta…")
+                v = lookDoor()
+                Trace.log("PORTA (frontale) angolo=${(bearing + a).toInt()} vista=${v?.visible} aperta=${v?.open} x=${v?.x} dist=${v?.dist?.toInt()}")
+                if (v?.visible == true) { bearing = robot.heading - v.x * Mapper.HALF_FOV; dist = v.dist; break }
             }
+            if (v?.visible != true) { doorProblems += "non ho più visto la porta"; return false }
             if (!v.open) { doorProblems += "una porta era chiusa"; return false }
-            // allinea la retrocamera al centro del varco
-            val turn = v.x * Mapper.HALF_FOV
-            if (abs(turn) > 4) { robot.turnDegrees(abs(turn), right = turn > 0); waitStill() }
-            if (v.dist < 70) { close = true; return@repeat }
+            if (dist < 90) { close = true; return@repeat }
+            // ci va in retromarcia, fino a ~60 cm dalla porta
+            val step = minOf(dist - 60, 150.0)
+            val tx = robot.poseX + step * cos(Math.toRadians(bearing))
+            val ty = robot.poseY + step * sin(Math.toRadians(bearing))
             status("Mi avvicino alla porta…")
-            val free = nav.freeAhead()
-            val step = minOf(v.dist - 50, 60.0, (free ?: 999.0) - 30)
-            if (step < 10) { close = true; return@repeat }
-            val moved = nav.advance(step)
-            if (moved < step * 0.4) { Trace.log("BLOCCATO prima della porta: chiesti=${step.toInt()} fatti=${moved.toInt()}"); doorProblems += "qualcosa mi bloccava prima della porta"; return false }
+            if (!nav.goTo(tx, ty, 10.0)) { doorProblems += "qualcosa mi bloccava prima della porta"; Trace.log("BLOCCATO prima della porta"); return false }
         }
         if (!close) { doorProblems += "non sono riuscito ad avvicinarmi alla porta"; return false }
         status("Passo la porta…")
+        nav.face(bearing)
         var done = 0.0
         while (done < 120) {
             val f = nav.freeAhead()
-            if (f != null && f < 35) break
+            if (f != null && f < 30) break
             val moved = nav.advance(minOf(40.0, 125 - done))
-            if (moved < 12) break // soglia o ostacolo
+            if (moved < 12) break
             done += moved
         }
         Trace.log("ATTRAVERSAMENTO fatti=${done.toInt()} cm")
@@ -168,51 +185,63 @@ class HouseExplorer(
         return true
     }
 
-    // ================= Scansione a 4 foto =================
+    // ================= Scansione a 4 fermate, con tutte e due le fotocamere =================
+    // Sul LOOI il telefono è inclinato all'indietro di ~30°: la FRONTALE guarda in alto (pareti, porte, finestre,
+    // mobili alti), la POSTERIORE guarda il pavimento nella direzione opposta (ostacoli bassi, soglie, base delle porte).
+    // A ogni fermata scatta con entrambe: dopo 4 fermate da 90° ogni direzione è vista "in alto" e "in basso".
 
-    private data class Shot(val camHeading: Double, val img: String, val af: Double?)
+    private data class Shot(val camHeading: Double, val img: String, val low: Boolean)
     private class Scan(val shots: List<Shot>, val json: JSONObject?) {
-        /** Distanza libera in ognuna delle 4 direzioni (laser se c'è, altrimenti stima dell'IA). */
-        val free = DoubleArray(shots.size)
+        /** Spazio libero sul pavimento per direzione (dalle foto basse): direzione → cm. */
+        val floor = ArrayList<Pair<Double, Double>>()
     }
 
     private fun scanPrompt(n: Int) = """
-        Sei gli occhi di un piccolo robot alto 15 cm, appoggiato a terra, che fa la mappa della casa (la fotocamera può guardare un po' verso l'alto).
-        Ti mando $n foto prese girandosi di 90 gradi alla volta, ognuna preceduta da "Foto N". Rispondi SOLO con JSON:
+        Sei gli occhi di un piccolo robot alto 15 cm, appoggiato a terra, che fa la mappa della casa.
+        Ti mando $n foto, ognuna preceduta da "Foto N" e dal tipo:
+        - ALTA = fotocamera frontale inclinata verso l'alto: vede pareti, porte, finestre, mobili alti (il pavimento quasi non si vede).
+        - BASSA = fotocamera posteriore inclinata verso il pavimento: la parte bassa della foto è a ~10 cm dal robot, la parte alta a ~2 m;
+          vede ostacoli bassi, gambe dei mobili, soglie e la base delle porte.
+        Rispondi SOLO con JSON:
         {"stanza":"cucina","foto":[{"n":1,"spazio_libero_cm":200,"oggetti":[{"nome":"tavolo","tipo":"mobile","x":-0.3,"distanza_cm":180}]}]}
-        - spazio_libero_cm: distanza dal robot al muro o al mobile che ha dritto davanti, a livello del pavimento.
+        - spazio_libero_cm (solo per le foto BASSA): distanza dal robot al primo ostacolo sul pavimento (mobile, muro, oggetto, gradino); 250 se è libero fino in fondo.
         - oggetti: cose ben riconoscibili (al massimo 8 per foto), nomi brevi in italiano.
           tipo: mobile, porta, passaggio, finestra, elettrodomestico, altro.
-          MOLTO IMPORTANTE: segnala ogni porta e ogni passaggio verso un'altra stanza (arco, corridoio, varco).
+          MOLTO IMPORTANTE: segnala ogni porta e ogni passaggio verso un'altra stanza (arco, corridoio, varco), anche se ne vedi solo una parte (lo stipite, l'architrave).
           Per le porte scrivi nel nome se è aperta o chiusa (es. "porta aperta").
           x: da -1 (bordo sinistro della foto) a 1 (bordo destro). distanza_cm: stima dal robot.
         - stanza: che tipo di stanza è (cucina, soggiorno, camera, bagno, corridoio, studio…).
     """.trimIndent()
 
-    /** Gira 4 volte di 90°, a ogni passo foto + distanza col laser, poi una sola richiesta all'IA. */
+    /** 4 fermate da 90°: a ogni fermata foto frontale (in alto) e posteriore (pavimento), poi una sola richiesta all'IA. */
     private suspend fun scan4(label: String): Scan {
         val shots = ArrayList<Shot>()
         for (k in 0 until 4) {
-            status("$label: foto ${k + 1}/4")
-            Trace.log("SCANSIONE $label foto ${k + 1}/4 heading=${robot.heading.toInt()}")
+            status("$label: fermata ${k + 1}/4")
+            Trace.log("SCANSIONE $label fermata ${k + 1}/4 heading=${robot.heading.toInt()}")
             delay(400)
-            val h = robot.heading + camOffset
-            val img = rearFrame()
-            val af = if (useRear) try { distanceAhead() } catch (_: Exception) { null } else null
-            if (img != null) shots += Shot(h, img, af)
+            camFrame(false)?.let { shots += Shot(robot.heading, it, low = false) }
+            camFrame(true)?.let { shots += Shot(robot.heading + 180.0, it, low = true) }
             robot.turnDegrees(90.0, right = false); waitStill()
         }
         status("$label: riconosco cosa vedo…")
-        val raw = try { visionMany(shots.mapIndexed { i, s -> "Foto ${i + 1}" to s.img }, scanPrompt(shots.size)) } catch (_: Exception) { "" }
+        var err = ""
+        val raw = try {
+            visionMany(shots.mapIndexed { i, s -> "Foto ${i + 1} ${if (s.low) "BASSA" else "ALTA"}" to s.img }, scanPrompt(shots.size))
+        } catch (e: Exception) { err = e.message ?: "errore"; "" }
         val j = try { JSONObject(raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) } catch (_: Exception) { null }
         val sc = Scan(shots, j)
         val arr = j?.optJSONArray("foto")
+        var nObj = 0; var nDoors = 0
         for (i in shots.indices) {
             val f = arr?.let { a -> (0 until a.length()).map { a.optJSONObject(it) }.firstOrNull { it?.optInt("n") == i + 1 } }
-            val vis = f?.optDouble("spazio_libero_cm", Double.NaN) ?: Double.NaN
-            val af = shots[i].af?.takeIf { it in 15.0..700.0 }
-            sc.free[i] = af ?: (if (vis.isNaN()) 150.0 else vis)
+            f?.optJSONArray("oggetti")?.let { o -> nObj += o.length(); for (k in 0 until o.length()) o.optJSONObject(k)?.optString("tipo")?.let { if (it == "porta" || it == "passaggio") nDoors++ } }
+            if (shots[i].low) {
+                val v = f?.optDouble("spazio_libero_cm", Double.NaN) ?: Double.NaN
+                sc.floor += shots[i].camHeading to (if (v.isNaN()) 150.0 else v)
+            }
         }
+        Trace.log("IA scansione: foto=${shots.size} risposta=${raw.length} caratteri oggetti=$nObj porte/passaggi=$nDoors stanza=${j?.optString("stanza")} pavimento=${sc.floor.joinToString { "${it.first.toInt()}°:${it.second.toInt()}" }}" + if (err.isNotEmpty()) " ERRORE: $err" else "")
         return sc
     }
 
@@ -231,7 +260,6 @@ class HouseExplorer(
                 if (name.isEmpty()) continue
                 val x = o.optDouble("x", 0.0).let { if (it.isNaN()) 0.0 else it.coerceIn(-1.0, 1.0) }
                 var d = o.optDouble("distanza_cm", 150.0).let { if (it.isNaN()) 150.0 else it.coerceIn(20.0, 800.0) }
-                if (abs(x) < 0.18) sc.shots[idx].af?.takeIf { it in 25.0..600.0 }?.let { d = it }
                 val b = Math.toRadians(sc.shots[idx].camHeading - x * Mapper.HALF_FOV)
                 out += MapObject(name, o.optString("tipo", "altro").lowercase(), px + d * cos(b), py + d * sin(b), photoFiles.getOrNull(idx))
             }
@@ -252,8 +280,7 @@ class HouseExplorer(
                 val o = objs.optJSONObject(k) ?: continue
                 val x = o.optDouble("x", 0.0).let { if (it.isNaN()) 0.0 else it.coerceIn(-1.0, 1.0) }
                 var d = o.optDouble("distanza_cm", 150.0).let { if (it.isNaN()) 150.0 else it }
-                val measured = abs(x) < 0.18 && sc.shots[idx].af?.let { it in 25.0..600.0 } == true
-                if (measured) d = sc.shots[idx].af!!
+                val measured = false
                 obs += Localizer.Obs(o.optString("nome").trim().lowercase(), o.optString("tipo", "altro").lowercase(),
                     sc.shots[idx].camHeading - x * Mapper.HALF_FOV, d, measured)
             }
@@ -262,18 +289,21 @@ class HouseExplorer(
         return scanned.mapNotNull { solver.solve(obs, it) }.filter { it.score >= 3 }.maxByOrNull { it.score }
     }
 
-    /** Si sposta verso il centro della stanza usando le 4 distanze (davanti/dietro, destra/sinistra). */
+    /** Si sposta verso il centro della stanza usando lo spazio libero nelle 4 direzioni (coppie opposte). */
     private suspend fun goToCenter(sc: Scan) {
-        if (sc.shots.size < 4) return
-        val d = sc.free
-        val h0 = sc.shots[0].camHeading
-        val a = ((d[0] - d[2]) / 2).coerceIn(-150.0, 150.0)   // lungo la direzione della foto 1
-        val b = ((d[1] - d[3]) / 2).coerceIn(-150.0, 150.0)   // lungo la direzione della foto 2 (+90°)
-        if (abs(a) < 25 && abs(b) < 25) return
-        val r0 = Math.toRadians(h0); val r1 = Math.toRadians(h0 + 90)
-        val tx = robot.poseX + a * cos(r0) + b * cos(r1)
-        val ty = robot.poseY + a * sin(r0) + b * sin(r1)
+        if (sc.floor.size < 4) return
+        val f = sc.floor
+        fun near(a: Double, b: Double) = abs(((a - b) % 360 + 540) % 360 - 180) < 30
+        var tx = robot.poseX; var ty = robot.poseY
+        for (i in 0 until 2) {
+            val (h, d) = f[i]
+            val opp = f.firstOrNull { near(it.first, h + 180) } ?: continue
+            val a = ((minOf(d, 250.0) - minOf(opp.second, 250.0)) / 2).coerceIn(-120.0, 120.0)
+            tx += a * cos(Math.toRadians(h)); ty += a * sin(Math.toRadians(h))
+        }
+        if (hypot(tx - robot.poseX, ty - robot.poseY) < 25) return
         status("Mi metto al centro della stanza…")
+        Trace.log("CENTRO stanza: sposto di ${hypot(tx - robot.poseX, ty - robot.poseY).toInt()} cm")
         nav.goTo(tx, ty, 15.0)
     }
 
@@ -301,10 +331,7 @@ class HouseExplorer(
         robot.startHeading()
         robot.localize("tmp", 0.0, 0.0, resetHeading = false)
         val (head, tilt) = sweepHead(robot)
-        // |inclinazione| < 0,3 ≈ entro 17°: la retrocamera vede davanti a sé; altrimenti guarda il pavimento
-        useRear = abs(tilt) < 0.3 || tilt < 0
-        nav.rearMode = useRear
-        Trace.log("FOTOCAMERA per la mappa: ${if (useRear) "POSTERIORE (retromarcia)" else "FRONTALE (in avanti, la posteriore guarderebbe il pavimento)"} testa=$head inclinazione=${"%.2f".format(tilt)}")
+        Trace.log("MAPPA CASA: frontale (in alto) + posteriore (pavimento), testa=$head inclinazione=${"%.2f".format(tilt)}")
         var photoN = 0
 
         /** Scansione completa da 4 foto al centro: crea la mappa della stanza. */
@@ -320,9 +347,9 @@ class HouseExplorer(
                 f as String?
             }
             objectsOf(sc, robot.poseX, robot.poseY, files).forEach { m.addObject(it) }
-            // pareti/ostacoli nelle 4 direzioni
-            sc.shots.forEachIndexed { i, s -> val r = Math.toRadians(s.camHeading)
-                m.obstacles += Station(robot.poseX + sc.free[i] * cos(r), robot.poseY + sc.free[i] * sin(r)) }
+            // ostacoli sul pavimento nelle 4 direzioni (dalle foto basse)
+            sc.floor.forEach { (h, d) -> if (d < 240) { val r = Math.toRadians(h)
+                m.obstacles += Station(robot.poseX + d * cos(r), robot.poseY + d * sin(r)) } }
             val type = sc.json?.optString("stanza")?.trim()?.lowercase().orEmpty()
             val base = (given?.takeIf { it.isNotBlank() } ?: type).replaceFirstChar { it.uppercase() }.ifEmpty { "Stanza" }
             var name = base; var n = 2
