@@ -71,6 +71,10 @@ class RemoteActivity : ComponentActivity() {
         row2.addView(btn("Dx 1 s") { robot.play(Gesture.TURN_RIGHT, 1.0) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row2.addView(btn("Balla") { robot.play(Gesture.DANCE) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         mid.addView(row2)
+        val row3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row3.addView(btn("📏 Calibra distanza") { calibrateDistance() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row3.addView(btn("🧭 Calibra rotazione") { calibrateTurn() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        mid.addView(row3)
         mid.addView(btn("Turbo sperimentale FF02: ${onOff(prefs.turbo)}") { prefs.turbo = !prefs.turbo; (it as Button).text = "Turbo sperimentale FF02: ${onOff(prefs.turbo)}" })
         root.addView(mid, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.6f))
 
@@ -157,9 +161,44 @@ class RemoteActivity : ComponentActivity() {
                 appendLine("Sollevato    : ${if (robot.isLifted) "SÌ" else "no"}")
                 appendLine("Ostacolo dav.: $front${if (robot.frontBlockedNow) "  → BLOCCA L'AVANTI" else ""}")
                 appendLine("Ultimo sens. : ${robot.lastSensor}")
+                appendLine("Calibrazione : ${"%.0f".format(prefs.cmPerSec)} cm/s a vel. ${prefs.calibSpeed} · ${"%.0f".format(prefs.degPerSec)}°/s")
             }
             main.postDelayed(this, 200)
         }
+    }
+
+    /** Va avanti 2 s alla velocità massima, poi chiede quanti cm ha fatto. */
+    private fun calibrateDistance() {
+        robot.play(Gesture.FORWARD, 2.0)
+        main.postDelayed({
+            askNumber("Calibra distanza", "Misura quanti centimetri ha percorso in avanti e scrivili qui:") { cm ->
+                prefs.cmPerSec = (cm / 2.0).toFloat()
+                prefs.calibSpeed = prefs.maxSpeed
+            }
+        }, 2300)
+    }
+
+    /** Gira a destra per 2 s, poi chiede di quanti gradi ha girato. */
+    private fun calibrateTurn() {
+        robot.play(Gesture.TURN_RIGHT, 2.0)
+        main.postDelayed({
+            askNumber("Calibra rotazione", "Di quanti gradi ha girato? (90 = un quarto, 180 = mezzo giro, 360 = giro completo)") { deg ->
+                prefs.degPerSec = (deg / 2.0).toFloat()
+            }
+        }, 2300)
+    }
+
+    private fun askNumber(title: String, msg: String, save: (Double) -> Unit) {
+        val input = android.widget.EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle(title).setMessage(msg).setView(input)
+            .setPositiveButton("Salva") { _, _ ->
+                input.text.toString().replace(',', '.').toDoubleOrNull()?.takeIf { it > 0 }?.let(save)
+            }
+            .setNegativeButton("Annulla", null)
+            .show()
     }
 
     private fun onOff(b: Boolean) = if (b) "ON" else "OFF"

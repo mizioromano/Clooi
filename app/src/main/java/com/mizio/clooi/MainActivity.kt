@@ -35,6 +35,8 @@ class MainActivity : ComponentActivity(), Body {
     private lateinit var nano: NanoBrain
     private lateinit var brain: Brain
     private lateinit var wake: WakeWord
+    private val dancer = BeatDancer()
+    private var bpmText = ""
     private var wakeState = ""
     private val tone by lazy { android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 70) }
 
@@ -71,6 +73,22 @@ class MainActivity : ComponentActivity(), Body {
         nano = NanoBrain(prefs)
         wake = WakeWord(this, prefs)
         wake.onState = { wakeState = it; refreshStatus() }
+        dancer.onAudio = { b, n -> wake.feed(b, n) }
+        dancer.onTempo = { bpm -> bpmText = "♪ $bpm BPM"; refreshStatus() }
+        dancer.onBeat = { i, period, intensity -> danceBeat(i, period, intensity) }
+        dancer.onStop = { reason ->
+            bpmText = ""
+            robot.stop()
+            robot.setHead(prefs.headCenter)
+            refreshStatus()
+            when (reason) {
+                "nessuna musica" -> say("Non sento nessuna musica. Alza il volume e riprova!", Expression.CONFUSED)
+                "musica finita" -> say("Finita! Che ballo!", Expression.HAPPY)
+                "microfono" -> say("Non riesco ad ascoltare col microfono.", Expression.SAD)
+                "tempo" -> say("Basta, sono stanco di ballare!", Expression.SLEEPY)
+                else -> face.expression = Expression.NEUTRAL
+            }
+        }
         wake.onWake = {
             try { tone.startTone(android.media.ToneGenerator.TONE_PROP_ACK, 150) } catch (_: Exception) {}
             listen()
@@ -81,7 +99,7 @@ class MainActivity : ComponentActivity(), Body {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
         face.setOnClickListener { if (ears.listening) ears.cancel() else listen() }
-        face.setOnLongClickListener { scoutJob?.cancel(); robot.stop(); voice.stop(); ears.cancel(); face.expression = Expression.NEUTRAL; true }
+        face.setOnLongClickListener { scoutJob?.cancel(); stopDancing(); robot.stop(); voice.stop(); ears.cancel(); face.expression = Expression.NEUTRAL; true }
 
         robot.onStatus = { robotStatus = it; refreshStatus() }
         robot.onEvent = { onRobotEvent(it) }
@@ -142,11 +160,12 @@ class MainActivity : ComponentActivity(), Body {
     /** Tiene acceso l'orecchio per "Clooi" solo quando il microfono è libero e lui non sta parlando. */
     private val wakeLoop = object : Runnable {
         override fun run() {
-            val should = prefs.wakeWordOn && wake.ready && !ears.listening && !voice.speaking &&
+            val should = prefs.wakeWordOn && wake.ready && !ears.listening && !voice.speaking && !dancer.running &&
                 thinkingJob?.isActive != true && !listenPending &&
                 lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
             if (should && !wake.running) { wake.resume(); refreshStatus() }
             else if (!should && wake.running) { wake.pause(); refreshStatus() }
+            if (prefs.showHeard) refreshStatus()
             main.postDelayed(this, 400)
         }
     }
@@ -166,11 +185,13 @@ class MainActivity : ComponentActivity(), Body {
         val free = if (!nano.available && prefs.geminiKey.isNotBlank()) " · uso Gemini gratis via internet" else ""
         val ear = when {
             !prefs.wakeWordOn -> ""
+            wake.running && prefs.showHeard && wake.lastHeard.isNotEmpty() -> " · 👂 ${wake.lastHeard}"
             wake.running -> " · 👂 dì «${prefs.robotName}»"
             wakeState.isNotEmpty() && wakeState != "pronto" -> " · orecchio: $wakeState"
             else -> ""
         }
-        statusView.text = "$robotStatus$bat$ear\n$nanoStatus$free · $mode"
+        val music = if (bpmText.isNotEmpty()) " · $bpmText" else ""
+        statusView.text = "$robotStatus$bat$ear$music\n$nanoStatus$free · $mode"
     }
 
     // ================= Conversazione =================
@@ -178,6 +199,7 @@ class MainActivity : ComponentActivity(), Body {
     private fun listen() {
         thinkingJob?.cancel()
         scoutJob?.cancel()
+        stopDancing()
         voice.stop()
         robot.stop()
         lastActivity = SystemClock.elapsedRealtime()
@@ -206,6 +228,10 @@ class MainActivity : ComponentActivity(), Body {
         if (lower.contains("fermati") || lower == "stop" || lower.contains("stai fermo")) {
             scoutJob?.cancel(); robot.stop(); ack(); return
         }
+        if (Regex("\\bball(a|iamo)\\b").containsMatchIn(lower) &&
+            Regex("tempo|ritmo|musica|canzone|questa|pezzo").containsMatchIn(lower)) {
+            startDancing(null); return
+        }
         if (directMove(lower)) return
         if (lower.contains("dimentica") && lower.contains("conversazione")) {
             brain.forget(); say("Fatto, ho dimenticato tutto. Di cosa parlavamo?", Expression.CONFUSED); return
@@ -216,7 +242,7 @@ class MainActivity : ComponentActivity(), Body {
             } catch (e: Exception) {
                 Reply("Ops, il mio cervello ha fatto cilecca. Riprova tra un attimo!", Expression.SAD)
             }
-            reply.gesture?.let { gesture(it, reply.seconds) }
+            reply.gesture?.let { gesture(it, reply.seconds, reply.cm, reply.deg) }
             // Comando eseguito senza niente da dire: solo il bip di conferma.
             if (reply.text.isBlank() && (reply.gesture != null || reply.source == "Claude")) { ack(); reply.expression?.let { face.expression = it }; return@launch }
             say(reply.text, reply.expression ?: Expression.NEUTRAL, reply.source, continueAfter = true)
@@ -229,17 +255,15 @@ class MainActivity : ComponentActivity(), Body {
      */
     private fun directMove(t: String): Boolean {
         val words = t.split(Regex("\\s+")).size
-        if (words > 9) return false
-        val secs = Regex("(\\d+(?:[.,]\\d+)?)\\s*(secondi|secondo|sec)").find(t)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull()
-        val deg = Regex("(\\d+)\\s*grad").find(t)?.groupValues?.get(1)?.toDoubleOrNull()
-        val turnWord = Regex("\\b(gira|girati|svolta|ruota|voltati|vai)\\b").containsMatchIn(t)
-        // ~90° al secondo con la velocità di sterzo usata dai gesti
-        val turnSecs = secs ?: deg?.let { it / 90.0 } ?: if (t.contains("mezzo giro")) 2.0 else null
+        if (words > 12) return false
+        val a = Amount.parse(t)
+        val turnWord = Regex("\\b(gira|girati|svolta|ruota|voltati|vai|fai)\\b").containsMatchIn(t)
         when {
-            turnWord && t.contains("destra") -> { robot.play(Gesture.TURN_RIGHT, turnSecs); ack(); return true }
-            turnWord && t.contains("sinistra") -> { robot.play(Gesture.TURN_LEFT, turnSecs); ack(); return true }
-            Regex("\\b(vai |vieni |va )?avanti\\b").containsMatchIn(t) && !t.contains("?") -> { robot.play(Gesture.FORWARD, secs); ack(); return true }
-            Regex("\\b(torna |vai |fai )?(indietro|retromarcia)\\b").containsMatchIn(t) && !t.contains("?") -> { robot.play(Gesture.BACK, secs); ack(); return true }
+            turnWord && t.contains("destra") -> { robot.play(Gesture.TURN_RIGHT, a.seconds, null, a.degrees); ack(); return true }
+            turnWord && t.contains("sinistra") -> { robot.play(Gesture.TURN_LEFT, a.seconds, null, a.degrees); ack(); return true }
+            Regex("\\b(giro completo|giravolta|piroetta)\\b").containsMatchIn(t) && !t.contains("?") -> { robot.play(Gesture.SPIN, a.seconds, null, a.degrees); ack(); return true }
+            Regex("\\bavanti\\b").containsMatchIn(t) && !t.contains("?") -> { robot.play(Gesture.FORWARD, a.seconds, a.cm, null); ack(); return true }
+            Regex("\\b(indietro|retromarcia)\\b").containsMatchIn(t) && !t.contains("?") -> { robot.play(Gesture.BACK, a.seconds, a.cm, null); ack(); return true }
         }
         return false
     }
@@ -269,10 +293,54 @@ class MainActivity : ComponentActivity(), Body {
 
     // ================= Corpo (usato anche da Claude) =================
 
-    override fun gesture(g: Gesture, seconds: Double?) {
+    override fun gesture(g: Gesture, seconds: Double?, cm: Double?, deg: Double?) {
         if (g == Gesture.SCOUT) { startScout(seconds); return }
+        if (g == Gesture.MUSIC) { startDancing(seconds); return }
         if (g.movesBase && robot.exploring) robot.stop()
-        robot.play(g, seconds)
+        robot.play(g, seconds, cm, deg)
+    }
+
+    // ================= Ballo a tempo di musica =================
+
+    private fun startDancing(seconds: Double?) {
+        if (dancer.running) return
+        wake.pause()
+        robot.stop()
+        face.expression = Expression.LISTENING
+        caption.text = "Ascolto la musica…"
+        bpmText = "♪ cerco il ritmo…"
+        refreshStatus()
+        dancer.start(((seconds ?: 300.0).coerceIn(20.0, 900.0)).toInt())
+    }
+
+    private fun stopDancing() {
+        if (!dancer.running) return
+        dancer.stop()
+        robot.stop()
+    }
+
+    /** Una mossa per ogni battito: 4 battute diverse che si ripetono. */
+    private fun danceBeat(i: Int, period: Double, intensity: Float) {
+        if (!dancer.running) return
+        lastActivity = SystemClock.elapsedRealtime()
+        if (i == 0) { face.expression = Expression.HAPPY; caption.text = "" }
+        face.pulse(0.6f + intensity * 0.6f)
+        val c = prefs.headCenter
+        val power = (45 + 60 * intensity).toInt()
+        val dur = (period * 0.45).coerceIn(0.12, 0.35)
+        val bar = (i / 4) % 4
+        val beat = i % 4
+        val side = if (i % 2 == 0) 1 else -1
+        robot.setHead(c + 45)
+        main.postDelayed({ if (dancer.running) robot.setHead(c - 25) }, (period * 500).toLong())
+        when (bar) {
+            0 -> robot.move(0, side * power, dur, raw = true)
+            1 -> if (beat % 2 == 0) robot.move(0, side * (power / 2), dur, raw = true)
+            2 -> robot.move(if (beat % 2 == 0) power else -power, 0, dur, raw = true)
+            else -> if (beat == 3 && period > 0.4) robot.move(0, 110, period * 0.9, raw = true)
+                    else robot.move(0, side * power, dur, raw = true)
+        }
+        if (i % 16 == 15) face.expression = listOf(Expression.HAPPY, Expression.LOVE, Expression.SURPRISED).random()
     }
 
     private var scoutJob: Job? = null

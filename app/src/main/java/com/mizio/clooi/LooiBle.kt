@@ -19,6 +19,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.random.Random
@@ -54,7 +55,8 @@ enum class Gesture(val key: String, val label: String, val movesBase: Boolean) {
     REST("riposa", "Riposare", false),
     CENTER("testa_dritta", "Testa dritta", false),
     EXPLORE("esplora", "Esplorare", true),
-    SCOUT("giro_e_guarda", "Fare un giro e riconoscere le cose", true);
+    SCOUT("giro_e_guarda", "Fare un giro e riconoscere le cose", true),
+    MUSIC("balla_a_tempo", "Ballare a tempo della musica che senti", true);
 
     companion object {
         fun from(s: String?): Gesture? {
@@ -500,7 +502,20 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
     fun setLight(level: Int) = write("fed2", byteArrayOf(max(0, min(255, level)).toByte()))
 
     /** seconds: durata per i movimenti (avanti, indietro, giri, esplora); null = durata predefinita. */
-    fun play(g: Gesture, seconds: Double? = null) {
+    /** Secondi necessari per percorrere tanti cm alla velocità massima attuale (in base alla calibrazione). */
+    fun secondsForCm(cm: Double): Double {
+        val top = max(10, min(127, prefs.maxSpeed))
+        val cmps = prefs.cmPerSec * top / max(10, prefs.calibSpeed).toFloat()
+        return (abs(cm) / max(1f, cmps)).coerceIn(0.05, 60.0)
+    }
+
+    /** Secondi necessari per girare di tanti gradi (in base alla calibrazione). */
+    fun secondsForDeg(deg: Double): Double = (abs(deg) / max(5f, prefs.degPerSec)).coerceIn(0.05, 30.0)
+
+    /**
+     * seconds: durata; cm: distanza (avanti/indietro); deg: angolo (giri). Se non c'è niente, durata predefinita.
+     */
+    fun play(g: Gesture, seconds: Double? = null, cm: Double? = null, deg: Double? = null) {
         if (!isReady) return
         stop()
         val token = gestureToken
@@ -524,18 +539,18 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
                 drive(0, 100, 1.3, 450); head(c - 70, 200); head(c, 900)
             }
             Gesture.WIGGLE -> for (i in 0 until 4) drive(0, if (i % 2 == 0) 70 else -70, .2, if (i == 0) 0 else 250)
-            Gesture.SPIN -> drive(0, 55, seconds ?: 3.0, 0)
-            Gesture.FORWARD -> drive(top, 0, seconds ?: 3.0, 0)
-            Gesture.BACK -> drive(-(top * 0.8).toInt(), 0, seconds ?: 2.0, 0)
-            Gesture.TURN_LEFT -> drive(0, 42, seconds ?: 0.9, 0)
-            Gesture.TURN_RIGHT -> drive(0, -42, seconds ?: 0.9, 0)
+            Gesture.SPIN -> drive(0, TURN_POWER, seconds ?: secondsForDeg(deg ?: 360.0), 0)
+            Gesture.FORWARD -> drive(top, 0, seconds ?: cm?.let { secondsForCm(it) } ?: 3.0, 0)
+            Gesture.BACK -> drive(-top, 0, seconds ?: cm?.let { secondsForCm(it) } ?: 2.0, 0)
+            Gesture.TURN_LEFT -> drive(0, TURN_POWER, seconds ?: secondsForDeg(deg ?: 90.0), 0)
+            Gesture.TURN_RIGHT -> drive(0, -TURN_POWER, seconds ?: secondsForDeg(deg ?: 90.0), 0)
             Gesture.LOOK_UP -> { head(max(0, c - 100), 0); head(c, 2500) }
             Gesture.LOOK_DOWN -> { head(min(255, c + 90), 0); head(c, 2500) }
             Gesture.EXCITED -> { drive(70, 0, .18, 0); drive(-70, 0, .18, 230); drive(70, 0, .18, 230); drive(-70, 0, .18, 230); head(c - 60, 100); head(c, 300) }
             Gesture.REST -> head(min(255, c + 90), 0)
             Gesture.CENTER -> head(c, 0)
             Gesture.EXPLORE -> { explore((seconds ?: 120.0).toInt()); return }
-            Gesture.SCOUT -> return // gestito dall'app (serve la fotocamera)
+            Gesture.SCOUT, Gesture.MUSIC -> return // gestiti dall'app (fotocamera / microfono)
         }
         for ((at, action) in steps) main.postDelayed({ if (gestureToken == token && isReady) action() }, at)
     }
@@ -636,6 +651,9 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
     }
 
     companion object {
+        /** Potenza di sterzo dei comandi "gira" (la calibrazione dei gradi vale per questa). */
+        const val TURN_POWER = 45
+
         @Volatile private var instance: LooiBle? = null
 
         /** Un solo collegamento per tutta l'app (faccia e telecomando usano lo stesso robot). */

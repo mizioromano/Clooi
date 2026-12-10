@@ -1,35 +1,42 @@
 package com.mizio.clooi
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
-import org.vosk.android.RecognitionListener
-import org.vosk.android.SpeechService
 import org.vosk.android.StorageService
 import java.text.Normalizer
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Orecchio sempre acceso per la parola di attivazione ("Clooi").
  * Usa Vosk: riconoscimento vocale offline, gratis, senza "bip" e senza internet.
- * Il modello italiano piccolo è dentro l'APK.
+ * Il microfono lo legge l'app stessa, così può amplificare la voce (sensibilità regolabile).
  */
 class WakeWord(private val ctx: Context, private val prefs: Prefs) {
 
     var onWake: (() -> Unit)? = null
     var onState: ((String) -> Unit)? = null
-    var lastHeard = ""
+    /** Ultime parole sentite (per capire cosa capisce quando lo chiami). */
+    @Volatile var lastHeard = ""
         private set
 
     private val main = Handler(Looper.getMainLooper())
     private var model: Model? = null
     private var recognizer: Recognizer? = null
-    private var service: SpeechService? = null
+    private val lock = Any()
+    @Volatile private var thread: Thread? = null
+    @Volatile private var active = false
     var ready = false
         private set
-    val running get() = service != null
+    val running get() = thread != null
 
     fun load() {
         onState?.invoke("preparo l'orecchio…")
@@ -43,64 +50,123 @@ class WakeWord(private val ctx: Context, private val prefs: Prefs) {
             { e -> onState?.invoke("errore modello: ${e.message}") })
     }
 
-    /** Accende l'ascolto continuo (libera il microfono con pause()). */
+    /** Accende l'ascolto continuo. */
+    @SuppressLint("MissingPermission")
     fun resume() {
-        if (!ready || service != null) return
-        try {
-            recognizer?.reset()
-            val s = SpeechService(recognizer, 16000f)
-            s.startListening(listener)
-            service = s
-        } catch (e: Exception) {
-            onState?.invoke("microfono occupato")
+        if (!ready || thread != null) return
+        active = true
+        val t = Thread {
+            val rate = 16000
+            val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            val rec = try {
+                AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, max(minBuf, 8192)).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+            } catch (_: Exception) { null }
+            if (rec == null) {
+                main.post { onState?.invoke("microfono occupato") }
+                thread = null
+                return@Thread
+            }
+            synchronized(lock) { recognizer?.reset() }
+            val buf = ShortArray(1600) // 100 ms
+            try {
+                rec.startRecording()
+                while (active) {
+                    val n = rec.read(buf, 0, buf.size)
+                    if (n > 0) process(buf, n)
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { rec.stop() } catch (_: Exception) {}
+                rec.release()
+            }
         }
+        thread = t
+        t.start()
     }
 
     /** Spegne l'ascolto e libera il microfono (per il riconoscimento Google o mentre parla). */
     fun pause() {
-        service?.let { try { it.stop(); it.shutdown() } catch (_: Exception) {} }
-        service = null
+        active = false
+        val t = thread ?: return
+        thread = null
+        if (Thread.currentThread() != t) try { t.join(400) } catch (_: Exception) {}
+    }
+
+    /** Mentre balla il microfono lo usa il ballerino: gli passa l'audio per sentire comunque il nome. */
+    fun feed(buf: ShortArray, n: Int) {
+        if (thread != null) return
+        process(buf.copyOf(n), n)
     }
 
     fun destroy() {
         pause()
-        recognizer?.close()
-        model?.close()
+        synchronized(lock) {
+            recognizer?.close(); recognizer = null
+            model?.close(); model = null
+        }
     }
 
-    private val listener = object : RecognitionListener {
-        override fun onPartialResult(hypothesis: String?) = check(hypothesis, "partial")
-        override fun onResult(hypothesis: String?) = check(hypothesis, "text")
-        override fun onFinalResult(hypothesis: String?) = check(hypothesis, "text")
-        override fun onError(exception: Exception?) { main.post { pause(); onState?.invoke("errore: ${exception?.message}") } }
-        override fun onTimeout() {}
-    }
-
-    private fun check(json: String?, field: String) {
-        val text = try { JSONObject(json ?: return).optString(field) } catch (_: Exception) { return }
+    /** Amplifica (sensibilità) e passa l'audio al riconoscitore. */
+    private fun process(buf: ShortArray, n: Int) {
+        val gain = prefs.micGain
+        if (gain != 1f) for (i in 0 until n) buf[i] = max(-32768f, min(32767f, buf[i] * gain)).toInt().toShort()
+        var text = ""
+        var wasFinal = false
+        synchronized(lock) {
+            val r = recognizer ?: return
+            wasFinal = try { r.acceptWaveForm(buf, n) } catch (_: Exception) { return }
+            val json = if (wasFinal) r.result else r.partialResult
+            text = try { JSONObject(json).let { it.optString("text").ifEmpty { it.optString("partial") } } } catch (_: Exception) { "" }
+        }
         if (text.isBlank()) return
-        lastHeard = text
+        if (wasFinal) lastHeard = text
         if (matches(text)) {
+            synchronized(lock) { recognizer?.reset() }
+            lastHeard = "«$text» ✓"
             main.post {
-                if (service == null) return@post
                 pause()
                 onWake?.invoke()
             }
         }
     }
 
-    /** Il modello non conosce "Clooi", quindi accetta le parole che gli somigliano (cloe, clui, cloi, chloe…). */
+    /**
+     * Il modello non conosce "Clooi", quindi accetta le parole che gli somigliano.
+     * Sensibilità 1 = solo forme molto simili; 2 = normale; 3 = alta.
+     */
     fun matches(text: String): Boolean {
         val name = norm(prefs.robotName)
-        return text.split(' ').map { norm(it) }.any { w ->
-            w.isNotEmpty() && (w == name || w in SIMILAR || CLOOI_LIKE.matches(w))
+        val tokens = text.split(' ').map { norm(it) }.filter { it.isNotEmpty() }
+        // anche coppie di parole attaccate ("clo i" → "cloi")
+        val candidates = tokens + tokens.zipWithNext { a, b -> a + b }
+        val sens = prefs.wakeSensitivity
+        return candidates.any { w ->
+            w == name || CLOOI_LIKE.matches(w) ||
+                (sens >= 2 && (w in SIMILAR || (w.length in 3..7 && distance(w, name) <= 1))) ||
+                (sens >= 3 && w.length in 4..7 && (distance(w, name) <= 2 || distance(w, "cloe") <= 1))
         }
     }
 
     private fun norm(s: String) = Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD).replace(Regex("[^a-z]"), "")
 
+    private fun distance(a: String, b: String): Int {
+        val d = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = d[0]
+            d[0] = i
+            for (j in 1..b.length) {
+                val tmp = d[j]
+                d[j] = minOf(d[j] + 1, d[j - 1] + 1, prev + if (a[i - 1] == b[j - 1]) 0 else 1)
+                prev = tmp
+            }
+        }
+        return d[b.length]
+    }
+
     companion object {
-        private val SIMILAR = setOf("cloe", "clio", "clooi", "cloi", "clui", "chloe", "kloi", "cloy", "glooi", "cluj", "clou", "clu", "cloe", "croi", "loi")
+        private val SIMILAR = setOf("cloe", "clio", "clooi", "cloi", "clui", "chloe", "kloi", "cloy", "glooi", "cluj",
+            "clou", "clu", "croi", "loi", "cloud", "clown", "kuloi", "coloi", "chiloi", "clor", "glu")
         private val CLOOI_LIKE = Regex("^(c|k|ch|g)(l|r)(o|u|oo|ou)+(i|e|y|j)?$")
     }
 }

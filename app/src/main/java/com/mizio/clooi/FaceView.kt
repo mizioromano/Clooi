@@ -70,6 +70,17 @@ class FaceView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = nu
         }
     }
 
+    private var pulseAmt = 0f
+
+    /** Piccolo "salto" degli occhi (sul battito della musica). */
+    fun pulse(strength: Float = 1f) {
+        ValueAnimator.ofFloat(0.18f * strength, 0f).apply {
+            duration = 220
+            addUpdateListener { pulseAmt = it.animatedValue as Float; invalidate() }
+            start()
+        }
+    }
+
     fun lookAt(x: Float, y: Float) { targetX = x.coerceIn(-1f, 1f); targetY = y.coerceIn(-1f, 1f) }
 
     private fun scheduleBlink() {
@@ -98,8 +109,8 @@ class FaceView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = nu
         val w = width.toFloat()
         val h = height.toFloat()
         val size = min(w, h)
-        var ew = size * 0.22f
-        var eh = size * 0.30f
+        var ew = size * 0.22f * (1f + pulseAmt)
+        var eh = size * 0.30f * (1f + pulseAmt)
         if (expression == Expression.SURPRISED) { ew *= 1.15f; eh *= 1.15f }
         if (expression == Expression.LISTENING) { eh *= 1.08f }
         val gap = size * 0.14f

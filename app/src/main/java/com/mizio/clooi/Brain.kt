@@ -10,12 +10,14 @@ data class Reply(
     val expression: Expression? = null,
     val gesture: Gesture? = null,
     val seconds: Double? = null,
+    val cm: Double? = null,
+    val deg: Double? = null,
     val source: String = ""
 )
 
 /** Azioni che il cervello può fare sul corpo mentre ragiona (usate da Claude con i "tool"). */
 interface Body {
-    fun gesture(g: Gesture, seconds: Double? = null)
+    fun gesture(g: Gesture, seconds: Double? = null, cm: Double? = null, deg: Double? = null)
     fun expression(e: Expression)
     suspend fun photo(): String?
     fun statusLine(): String

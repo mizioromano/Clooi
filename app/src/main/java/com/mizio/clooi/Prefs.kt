@@ -57,6 +57,21 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("wakeWord", true)
         set(v) = sp.edit().putBoolean("wakeWord", v).apply()
 
+    /** Amplificazione del microfono per la parola di attivazione (1 = normale). */
+    var micGain: Float
+        get() = sp.getFloat("micGain", 2.5f)
+        set(v) = sp.edit().putFloat("micGain", v).apply()
+
+    /** Quanto è "di manica larga" nel riconoscere il nome: 1 bassa, 2 normale, 3 alta. */
+    var wakeSensitivity: Int
+        get() = sp.getInt("wakeSens", 3)
+        set(v) = sp.edit().putInt("wakeSens", v).apply()
+
+    /** Mostra in basso le parole che l'orecchio sente (per regolare la sensibilità). */
+    var showHeard: Boolean
+        get() = sp.getBoolean("showHeard", false)
+        set(v) = sp.edit().putBoolean("showHeard", v).apply()
+
     /** Ogni tanto si guarda intorno o si muove da solo. */
     var idleMoves: Boolean
         get() = sp.getBoolean("idleMoves", true)
@@ -76,6 +91,19 @@ class Prefs(ctx: Context) {
     var invertTurn: Boolean
         get() = sp.getBoolean("invertTurn", false)
         set(v) = sp.edit().putBoolean("invertTurn", v).apply()
+
+    /** Calibrazione distanza: centimetri al secondo misurati alla velocità calibSpeed. */
+    var cmPerSec: Float
+        get() = sp.getFloat("cmPerSec", 30f)
+        set(v) = sp.edit().putFloat("cmPerSec", v).apply()
+    var calibSpeed: Int
+        get() = sp.getInt("calibSpeed", 100)
+        set(v) = sp.edit().putInt("calibSpeed", v).apply()
+
+    /** Calibrazione rotazione: gradi al secondo con la potenza di sterzo dei comandi "gira". */
+    var degPerSec: Float
+        get() = sp.getFloat("degPerSec", 90f)
+        set(v) = sp.edit().putFloat("degPerSec", v).apply()
 
     /** Velocità massima delle ruote (10–127). */
     var maxSpeed: Int

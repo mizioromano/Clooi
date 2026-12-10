@@ -95,6 +95,9 @@ class SettingsActivity : ComponentActivity() {
 
         section("Comportamento")
         switch("Sempre in ascolto della parola «${prefs.robotName}» (funziona senza internet)", prefs.wakeWordOn) { prefs.wakeWordOn = it }
+        slider("Amplificazione microfono (parola di attivazione)", 10, 60, (prefs.micGain * 10).toInt(), { "×%.1f".format(it / 10f) }) { prefs.micGain = it / 10f }
+        slider("Sensibilità al nome (1 bassa · 3 alta)", 1, 3, prefs.wakeSensitivity, { "$it" }) { prefs.wakeSensitivity = it }
+        switch("Mostra in basso cosa sente l'orecchio (per le prove)", prefs.showHeard) { prefs.showHeard = it }
         switch("Ascolto continuo (dopo aver risposto riascolta da solo)", prefs.continuousListening) { prefs.continuousListening = it }
         switch("Movimenti spontanei quando nessuno gli parla", prefs.idleMoves) { prefs.idleMoves = it }
         switch("Freno ostacoli davanti (spegnilo se si ferma senza motivo; i sensori anti-caduta restano attivi)", prefs.frontBrake) { prefs.frontBrake = it }
