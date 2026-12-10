@@ -104,6 +104,9 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private var wasTracking = false
     @Volatile private var depthFrames = 0
     @Volatile private var arFrames = 0
+    @Volatile private var jumps = 0
+    private var lastPose: Pose? = null
+    private var head = 128
 
     // ---- laser ----
     private val infoKey = CaptureResult.Key("samsung.android.control.dofMultiInfo", IntArray::class.java)
@@ -131,6 +134,9 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         robot = LooiBle.get(this)
         robot.stop()
+        // sensori del telefono accesi per leggere l'inclinazione della retrocamera
+        if (robot.localizedMapId == null) robot.startHeading()
+        head = robot.headCenter
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -157,6 +163,11 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         col.addView(info)
         col.addView(button("▶ Prova 1: quadrato di 1 m e ritorno") { startSquare() })
         col.addView(button("■ Ferma") { stopTest("fermata da te") })
+        val heads = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        heads.addView(button("Testa ▲") { setHead(head - 15) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        heads.addView(button("Livella") { lifecycleScope.launch { level() } }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        heads.addView(button("Testa ▼") { setHead(head + 15) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        col.addView(heads)
         col.addView(button("📋 Copia i risultati") {
             val cb = getSystemService(ClipboardManager::class.java)
             cb.setPrimaryClip(ClipData.newPlainText("Prova mappa Clooi", summary() + "\n\n" + Trace.dump()))
@@ -195,7 +206,8 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         val centre = grid?.let { centreMm(it) }
         return buildString {
             appendLine("Robot: ${if (robot.isReady) "collegato" else "NON collegato"}")
-            appendLine("ARCore: $tracking  (perso ${lostCount} volte)")
+            appendLine("ARCore: $tracking  (perso $lostCount volte, salti $jumps)")
+            appendLine("Testa: $head  inclinazione retrocamera ${"%.2f".format(robot.screenTilt)} (0 = orizzontale)")
             appendLine("Posizione: $pos")
             appendLine("Profondità ARCore: ${if (depthSupported) "supportata, $depthFrames immagini" else "non supportata"}")
             appendLine("Laser 8×8: ${"%.1f".format(laserHz)} al secondo, $laserZones/64 zone, totale $laserTotal")
@@ -477,11 +489,18 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 val c = frame.camera
                 val st = c.trackingState
                 trackingOk = st == TrackingState.TRACKING
+                if (!trackingOk) lastPose = null
                 tracking = if (trackingOk) "TRACKING" else "${st.name} (${c.trackingFailureReason.name})"
                 if (wasTracking && !trackingOk) { lostCount++; Trace.log("PROVA ARCore perso: ${c.trackingFailureReason.name}") }
                 wasTracking = trackingOk
                 if (trackingOk) {
                     val p = c.pose
+                    lastPose?.let { q ->
+                        // a 30 immagini al secondo il robot si sposta di meno di 1 cm: un salto vuol dire posizione sbagliata
+                        val d = hypot((p.tx() - q.tx()).toDouble(), (p.tz() - q.tz()).toDouble()) * 100
+                        if (d > 6) { jumps++; Trace.log("PROVA ARCore salto di ${d.toInt()} cm") }
+                    }
+                    lastPose = p
                     pose = p
                     main.post { mapView.addTrack(p.tx(), p.ty(), p.tz()) }
                 }
@@ -507,6 +526,17 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private fun norm(a: Double): Double { var v = a % 360; if (v > 180) v -= 360; if (v < -180) v += 360; return v }
 
     private fun say(s: String) { result.text = s; Trace.log("PROVA $s") }
+
+    private fun setHead(v: Int) { head = v.coerceIn(0, 255); robot.setHead(head) }
+
+    /** Retrocamera all'orizzonte: vede mobili e pareti, non solo il pavimento che scorre veloce. */
+    private suspend fun level() {
+        say("Raddrizzo la retrocamera…")
+        levelRearCamera(robot)
+        delay(300)
+        // ricava la posizione scelta provando a confrontare: levelRearCamera lascia la testa lì
+        say("Retrocamera inclinata di ${"%.2f".format(robot.screenTilt)} (0 = orizzontale). Se ARCore dice TRACKING puoi partire.")
+    }
 
     private fun stopTest(why: String?) {
         if (job?.isActive == true) { job?.cancel(); why?.let { say("Prova interrotta: $it") } }
@@ -540,7 +570,9 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             if (done >= cm - 2) break
             if (done - lastProgress > 1) { lastProgress = done; lastProgressAt = SystemClock.elapsedRealtime() }
             else if (SystemClock.elapsedRealtime() - lastProgressAt > 3000) throw IllegalStateException("bloccato dopo ${done.toInt()} cm (bordo, ostacolo o ruote che slittano)")
-            val speed = if (cm - done < 15) -45 else -70
+            val odo = abs(robot.odometerCm - odo0)
+            if (done > 2 * odo + 25) throw IllegalStateException("ARCore dice ${done.toInt()} cm ma le ruote ne hanno fatti circa ${odo.toInt()}: la posizione di ARCore è saltata")
+            val speed = if (cm - done < 15) -40 else -55
             robot.move(speed, 0, 0.3, raw = true)
             delay(100)
         }
@@ -582,11 +614,13 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         job = lifecycleScope.launch {
             val report = StringBuilder()
             try {
+                level()
                 say("Aspetto che ARCore veda bene…")
                 if (!waitTracking(10_000)) { say("ARCore non trova la posizione: inclina la testa perché la retrocamera veda mobili o pareti, non solo il pavimento, e riprova."); return@launch }
                 val start = pos()!!
                 mapView.floorY = pose!!.ty() - 0.13f
                 val lost0 = lostCount
+                val jumps0 = jumps
                 var target: Double? = null
                 for (side in 1..4) {
                     say("Lato $side di 4: retromarcia di 100 cm…")
@@ -611,7 +645,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 val p = pos()!!
                 val err = hypot(p.first - start.first, p.second - start.second) * 100
                 report.appendLine("Ritorno: fermo a ${err.toInt()} cm dal via secondo ARCore")
-                report.appendLine("ARCore perso durante la prova: ${lostCount - lost0} volte")
+                report.appendLine("ARCore perso durante la prova: ${lostCount - lost0} volte, salti ${jumps - jumps0}")
                 report.appendLine("Laser: ${"%.1f".format(laserHz)} misure al secondo, totale $laserTotal")
                 say("Finito!\n$report\nOra misura col metro quanto è lontano dal segno di nastro: se è meno di 10 cm la prova è superata. Poi premi «Copia i risultati» e incollali nella chat con Claude.")
             } catch (e: kotlinx.coroutines.CancellationException) {
