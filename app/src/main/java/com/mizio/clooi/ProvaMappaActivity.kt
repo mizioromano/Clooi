@@ -950,7 +950,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             }
             for (p in pts) put(p, false)
             opens.getOrNull(si)?.forEach { put(it, true) }
-            val full = DoubleArray(180) { k -> intArrayOf(0, 1, -1, 2, -2, 3, -3).firstNotNullOfOrNull { dk -> prof[(k + dk + 180) % 180] } ?: -1.0 }
+            val full = DoubleArray(180) { k -> listOf(0, 1, -1, 2, -2, 3, -3).firstNotNullOfOrNull { dk: Int -> prof[(k + dk + 180) % 180] } ?: -1.0 }
             val i0 = g.ix(o[0]); val j0 = g.iy(o[1])
             for (j in j0 - 40..j0 + 40) for (i in i0 - 40..i0 + 40) {
                 if (!g.ok(i, j)) continue
