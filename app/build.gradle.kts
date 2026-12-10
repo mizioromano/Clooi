@@ -13,6 +13,8 @@ android {
         targetSdk = 35
         versionCode = 26
         versionName = "0.26"
+        // solo telefoni a 64 bit moderni (come l'S25): l'APK pesa molto meno
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     signingConfigs {
