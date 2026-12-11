@@ -1260,7 +1260,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                         for (wp in wps) {
                             val dx = wp[0] - px; val dy = wp[1] - py
                             val seg = hypot(dx, dy)
-                            if (seg < 0.15) continue
+                            if (seg < 0.15 || (seg < 0.35 && wp !== wps.last())) continue   // tappe minuscole: le salto
                             val b = Math.toDegrees(atan2(-dy, dx))
                             val turn = norm(b - 180 - (robot.heading - Math.toDegrees(pth)))
                             say("Esploro: ${info}. Giro di ${turn.toInt()}° e indietro di ${(seg * 100).toInt()} cm…")
