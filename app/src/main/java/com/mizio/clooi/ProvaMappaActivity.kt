@@ -1630,10 +1630,24 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         // dal più vicino. Per ciascuno, il punto di fermata: tra le celle raggiungibili entro 1 m dal varco, lontane almeno
         // 50 cm dalle fermate fatte e dai posti dove si è bloccato, quella che vede più spazio nuovo. Se nemmeno la migliore
         // vede abbastanza (60 celle + 8 per ogni metro di strada oltre i 2 m) il varco non è utile e passo al successivo.
+        // Zona finita: prima le PORTE verso stanze dove non è mai stato (frontiera in un passaggio stretto, o in una zona
+        // senza fermate), poi il resto. Tra le porte, un giro unico in senso orario attorno alla casa (centro = media
+        // delle fermate), partendo da dove si trova: così non fa avanti e indietro tra stanze opposte.
+        val visitedZones = HashSet<Int>(); for ((o, _) in scans) { val z = zoneAt(o[0], o[1]); if (z >= 0) visitedZones += z }
+        // (un passaggio stretto tra divano e muro non è una porta: serve tanto spazio mai visto dietro, ≥ 2 m²)
+        val holeCache = HashMap<Int, Int>()
+        fun isDoor(i: Int) = (zones[i] >= 0 && zones[i] !in visitedZones) ||
+            (cands[i].cells.any { k -> lab[k] < 0 } && holeCache.getOrPut(i) { holeBehind(cands[i].cells) } >= 200)
+        val hx = scans.map { it.first[0] }.average(); val hy = scans.map { it.first[1] }.average()
+        val a0 = Math.toDegrees(atan2(py - hy, px - hx))
+        fun cw(cd: Cand): Double { val a = Math.toDegrees(atan2(cd.ty - hy, cd.tx - hx)); return ((a0 - a) % 360 + 360) % 360 + 20.0 * cd.d }
         val ordered = ArrayList<Cand>()
-        for (cd in pool.sortedBy { it.d }) ordered += cd
-        val others = cands.indices.filter { cands[it] !in pool && (zones[it] !in closedZones || cands[it].cells.none { k -> lab[k] >= 0 }) }
-        for (i in others.sortedBy { cands[it].d }) ordered += cands[i]
+        if (here.isNotEmpty()) for (cd in pool.sortedBy { it.d }) ordered += cd
+        val rest = cands.indices.filter { cands[it] !in ordered && (zones[it] !in closedZones || cands[it].cells.none { k -> lab[k] >= 0 }) }
+        val keepGoal = if (here.isEmpty() && goal != null) rest.filter { hypot(cands[it].tx - goal[0], cands[it].ty - goal[1]) < 1.0 } else emptyList()
+        for (i in keepGoal) ordered += cands[i]
+        for (i in rest.filter { it !in keepGoal && isDoor(it) }.sortedBy { cw(cands[it]) }) ordered += cands[i]
+        for (i in rest.filter { it !in keepGoal && !isDoor(it) }.sortedBy { cands[it].d }) ordered += cands[i]
         val reach = (0 until g.w * g.h).filter { dist[it] >= 3 && (!bpath[it] || passable[it]) }
         var target = -1; var bestSize = 0; var bestGain = 0; var pick: Cand? = null
         for (cd in ordered) {
@@ -1651,14 +1665,21 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 val v = gn / (1.0 + 0.05 * max(0, dist[c] - dist[near]))
                 if (v > bv) { bv = v; bc = c; bg = gn }
             }
-            if (bc >= 0 && bg >= 60 + 8 * max(0.0, dist[bc] * 0.1 - 2.0)) { target = bc; bestSize = cl.size; bestGain = bg; pick = cd; break }
+            val ci = cands.indexOf(cd)
+            // dentro una stanza già iniziata serve vedere almeno 1,2 m² nuovi (niente fermate per un angolino);
+            // per entrare in una porta verso una stanza nuova basta 0,6 m²
+            val base = if (ci >= 0 && isDoor(ci)) 60 else 120
+            if (bc >= 0 && bg >= base + 8 * max(0.0, dist[bc] * 0.1 - 2.0)) { target = bc; bestSize = cl.size; bestGain = bg; pick = cd; break }
         }
         mem?.goal = pick?.let { doubleArrayOf(it.tx, it.ty) }
         if (target < 0) {
             lastPlanWhy = "restano ${cands.size} angoli, ma da lì non vedrei niente di utile (zone chiuse: ${closedZones.size})"
             return null
         }
-        if (pick !in pool) why = "zona finita, vado alla frontiera nuova più vicina"
+        if (pick !in pool || here.isEmpty()) {
+            val pi = cands.indexOf(pick)
+            why = if (pi >= 0 && isDoor(pi)) "zona finita, entro nella porta successiva (senso orario)" else "zona finita, vado alla frontiera nuova più vicina"
+        }
         // percorso → tappe in linea retta. Il percorso più corto della BFS passa rasente ai mobili (a 15 cm esatti):
         // sul robot vero il laser dietro li vedeva e si fermava ("ostacolo dietro a 16 cm"). Qui cerco invece il
         // percorso che sta al centro dei passaggi: ogni passo costa di più quanto più è vicino a un ostacolo (sotto 35 cm).
