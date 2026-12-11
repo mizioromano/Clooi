@@ -70,7 +70,19 @@ import kotlin.math.tan
 @android.annotation.SuppressLint("MissingPermission")
 @Suppress("DEPRECATION")
 class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
-    companion object { const val STEPS = 24; const val MAX_RANGE = 2100; const val MAX_STATIONS = 25; const val ROOM_STOPS = 2; const val SPACING = 1.1 }
+    companion object {
+        const val STEPS = 24; const val MAX_RANGE = 2100; const val LONG_RANGE = 3000; const val MAX_STATIONS = 25; const val ROOM_STOPS = 2; const val SPACING = 1.1
+        /** Inclinazione (gradi) che in retromarcia vuol dire "sto salendo su qualcosa": mi fermo e torno giù. */
+        const val TILT_MAX_DEG = 7.0
+        /** Inclinazione (gradi) da fermo oltre la quale il giro col laser sarebbe sbagliato (sollevato o sopra un mobile). */
+        const val TILT_LIFTED_DEG = 10.0
+        /** Se il giroscopio non vede girare per tanto (ms), il giro è bloccato: inutile aspettare 8 s. */
+        const val TURN_STALL_MS = 2200L
+        /** Errore accettato nei passi del giro da 15° (la direzione vera la misura comunque il giroscopio). */
+        const val SCAN_TURN_TOL = 4.0
+        /** Fermate di fila senza riuscire a spostarsi: sono in trappola, salvo e finisco. */
+        const val MAX_STUCK_STATIONS = 2
+    }
 
     private lateinit var robot: LooiBle
     private lateinit var info: TextView
@@ -449,29 +461,36 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
      * (2373, 2489, 2359… diverso per zona). Sembrano muri a ~2,4 m tutto intorno e chiudono la mappa. Si riconoscono
      * perché, mentre il robot gira, una zona vera cambia distanza, una fantasma resta uguale: per ogni zona conto i
      * valori (a passi di 10 mm, tra 1,8 e 4 m) letti in movimento; un valore che torna troppo spesso è fantasma.
+     * 0.70: la frequenza si misura sulle letture di QUELLA zona tra 1,8 e 4 m (non su tutte le immagini): in 0.68 su
+     * 25000 immagini quasi tutte vicine nessun picco superava il 5% e il filtro non imparava niente ("-/-").
      */
     private val junkHist = Array(64) { IntArray(220) }
+    private val junkCount = IntArray(64)          // per zona: letture tra 1,8 e 4 m contate
     @Volatile private var junkFrames = 0
     private fun learnJunk(g: IntArray) {
         synchronized(junkHist) {
             junkFrames++
-            for (i in 0 until 64) { val b = (g[i] - 1800) / 10; if (b in 0 until 220) junkHist[i][b]++ }
+            for (i in 0 until 64) { val b = (g[i] - 1800) / 10; if (g[i] >= 1800 && b in 0 until 220) { junkHist[i][b]++; junkCount[i]++ } }
         }
     }
     private fun isJunk(zone: Int, mm: Int): Boolean {
-        if (mm < 1800 || mm >= 4000 || junkFrames < 200) return false
+        if (mm < 1800 || mm >= 4000) return false
         val b = (mm - 1800) / 10
         synchronized(junkHist) {
+            val tot = junkCount[zone]
+            if (tot < 100) return false
             var c = 0
             for (k in b - 3..b + 3) if (k in 0 until 220) c += junkHist[zone][k]
-            return c > junkFrames * 0.12
+            return c > tot * 0.25
         }
     }
     private fun junkSummary(): String = synchronized(junkHist) {
         (0 until 8).joinToString(" ") { row ->
             listOf(4, 5).joinToString("/") { col ->
-                val h = junkHist[row * 8 + col]; val b = h.indices.maxByOrNull { h[it] } ?: 0
-                if (h[b] > junkFrames * 0.05) "${1800 + b * 10}" else "-"
+                val z = row * 8 + col; val h = junkHist[z]
+                var bestB = 0; var bestC = 0
+                for (b in 0 until 220) { var c = 0; for (k in b - 3..b + 3) if (k in 0 until 220) c += h[k]; if (c > bestC) { bestC = c; bestB = b } }
+                if (junkCount[z] >= 100 && bestC > junkCount[z] * 0.25) "${1800 + bestB * 10}" else "-"
             }
         }
     }
@@ -731,6 +750,58 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         -((k + 0.5) / 8 - 0.5) * 45.0 to d
     }
 
+    /** Angolo (gradi, antiorario) della riga [k] del laser rispetto al centro, come in [horizontal]. */
+    private fun rowOffset(k: Int): Double = -((k + 0.5) / 8 - 0.5) * 45.0
+
+    /** Distanza grezza (mm) della riga [k] dalle colonne 4/5, senza tagli: la minore delle due valide, 0 = niente. */
+    private fun rawRow(g: IntArray, k: Int): Int {
+        val a = g[k * 8 + 4]; val b = g[k * 8 + 5]
+        return when { a > 0 && b > 0 -> min(a, b); a > 0 -> a; else -> max(b, 0) }
+    }
+
+    /** Colonne 4, 5 e 6 della riga [k] vedono la stessa superficie verticale (entro 2,5% o 5 cm)? */
+    private fun wallColumns(g: IntArray, k: Int): Boolean {
+        val v0 = g[k * 8 + 4]; val v1 = g[k * 8 + 5]; val v2 = g[k * 8 + 6]
+        if (v0 <= 0 || v1 <= 0 || v2 <= 0) return false
+        val hi = max(v0, max(v1, v2)); val lo = min(v0, min(v1, v2))
+        return (hi - lo).toDouble() <= max(50.0, 0.025 * hi)
+    }
+
+    /*
+     * 0.70: letture tra 2,1 e 3 m. Nel registro 0.68 ci sono pareti vere a 2,2–2,6 m (fermata 10 verso 135–210°,
+     * fermate 12–13 a ~2,6 m) che MAX_RANGE buttava via, e fantasmi alla stessa distanza. Differenze misurate:
+     * una parete vera dà lo stesso valore nelle colonne 4/5/6 (entro ~25 mm), nella riga accanto e nel passo
+     * accanto (15° dopo la stessa direzione cade su un'altra riga); un fantasma è legato alla zona, quindi
+     * cambia tra colonne (es. 2373/2884/2867/2658) e non si ritrova nel passo vicino.
+     * Restituisce la distanza (mm) se la lettura è credibile, altrimenti 0.
+     */
+    private fun farReading(scans: List<Pair<Double, IntArray>>, i: Int, k: Int): Int {
+        val (h, g) = scans[i]
+        val d = rawRow(g, k)
+        if (d <= MAX_RANGE || d > LONG_RANGE) return 0
+        if (!wallColumns(g, k)) return 0
+        if (isJunk(k * 8 + 4, g[k * 8 + 4]) && isJunk(k * 8 + 5, g[k * 8 + 5])) return 0
+        var rowOk = false
+        for (kk in intArrayOf(k - 1, k + 1)) {
+            if (kk !in 0 until 8) continue
+            val d2 = rawRow(g, kk)
+            if (d2 > 0 && abs(d2 - d).toDouble() <= 0.06 * d && wallColumns(g, kk)) rowOk = true
+        }
+        if (!rowOk) return 0
+        val a = h + rowOffset(k)
+        for (j in intArrayOf(i - 1, i + 1)) {
+            if (j !in scans.indices) continue
+            val (h2, g2) = scans[j]
+            if (abs(h2 - h) < 5.0) continue          // stesso angolo (giro non riuscito): non è una seconda misura
+            for (kk in 0 until 8) {
+                if (abs(norm(h2 + rowOffset(kk) - a)) > 4.5) continue
+                val d2 = rawRow(g2, kk)
+                if (d2 > 0 && abs(d2 - d).toDouble() <= 0.05 * d) return d
+            }
+        }
+        return 0
+    }
+
     /** Quanto combaciano le fermate vicine di un giro (0 = perfetto). */
     private fun mismatch(scans: List<Pair<Double, IntArray>>): Double {
         var sum = 0.0; var n = 0
@@ -769,25 +840,38 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private suspend fun scan360(label: String): Pair<List<FloatArray>, Double> {
         val scans = ArrayList<Pair<Double, IntArray>>()
         // 24 passi da 15° (= due giri da 30° sfasati): punti ogni ~3° invece di ~6°, muri più fitti e allineamento migliore
-        for (i in 0..STEPS) {
+        var i = 0
+        while (i <= STEPS) {
+            if (robot.isLifted) {
+                // sollevato a metà giro: i dati sono da buttare. Aspetto che mi rimettano giù e ricomincio il giro da capo.
+                if (!waitPutDown()) throw IllegalStateException("mi hai sollevato e non mi hai rimesso giù")
+                scans.clear(); i = 0; continue
+            }
             say("$label: ${i * 360 / STEPS}° di 360…")
             val g = medianGrid() ?: throw IllegalStateException("il laser non risponde")
             scans += robot.heading to g
             Trace.log("PANO h=${"%.1f".format(robot.heading)} " + g.joinToString(","))
             if (i < STEPS) {
-                robot.turnDegrees(360.0 / STEPS, right = false); waitTurn()
-                if ((robot.lastTurnMeasured ?: 15.0) < 3.0) {
-                    // non gira: incastrato contro una gamba di sedia o un mobile. Mi stacco in avanti e riprovo una volta.
-                    Trace.log("MAPPA non riesco a girare: mi stacco in avanti e riprovo")
-                    robot.move(55, 0, 0.6, raw = true); delay(900); robot.stop(); delay(300)
-                    robot.turnDegrees(360.0 / STEPS, right = false); waitTurn()
-                    if ((robot.lastTurnMeasured ?: 15.0) < 3.0) { Trace.log("MAPPA ancora bloccato: giro interrotto a ${i * 360 / STEPS}°"); scans += robot.heading to g; break }
+                // tolleranza larga: la direzione vera di ogni passo la misura il giroscopio, le correzioni fini costano secondi
+                val t = turnFree(360.0 / STEPS, right = false, tol = SCAN_TURN_TOL)
+                if (!t.ok) {
+                    if (robot.isLifted) { putDownOrQuit(); scans.clear(); i = 0; continue }   // sollevato: giro da capo
+                    Trace.log("MAPPA ancora bloccato: giro interrotto a ${i * 360 / STEPS}°")
+                    scans += robot.heading to g; break
                 }
             }
+            i++
         }
         val pts = ArrayList<FloatArray>()
         val open = ArrayList<FloatArray>()
-        for ((h, g) in scans.dropLast(1)) for ((o, d) in horizontal(g)) {
+        var farKept = 0; var farDropped = 0
+        for (i in 0 until scans.size - 1) for ((k, od) in horizontal(scans[i].second).withIndex()) {
+            val h = scans[i].first; val o = od.first; var d = od.second
+            if (d <= 0) {
+                // oltre 2,1 m: tengo solo le pareti lontane coerenti (vedi farReading), il resto è "niente"
+                val f = farReading(scans, i, k)
+                if (f > 0) { d = f; farKept++ } else if (rawRow(scans[i].second, k) > MAX_RANGE) farDropped++
+            }
             if (d <= 0 || d > 4000) {
                 // nessun ritorno affidabile: lì è libero almeno fino a 1,9 m
                 val a = Math.toRadians(h + 180 + o)
@@ -806,6 +890,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             pts += floatArrayOf((r * kotlin.math.cos(a)).toFloat(), (-r * kotlin.math.sin(a)).toFloat())
         }
         lastOpen = open
+        Trace.log("LASER lontane 2,1–3 m: tenute $farKept, scartate $farDropped (fantasmi o non coerenti)")
         Trace.log("LASER fantasmi (righe 0–7, colonne 4/5): ${junkSummary()} su $junkFrames immagini in movimento")
         return pts to mismatch(scans)
     }
@@ -867,6 +952,97 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         return doubleArrayOf(tx, ty, th, err * 100, used.toDouble())
     }
 
+    /** Distanza media (m) dei punti [b] messi nella posa [p] dal punto più vicino di [a], troncata a 15 cm (più bassa = meglio). */
+    private fun alignScore(a: List<FloatArray>, b: List<FloatArray>, p: DoubleArray): Double {
+        if (b.isEmpty()) return 0.15
+        val c = kotlin.math.cos(p[2]); val s = kotlin.math.sin(p[2])
+        var sum = 0.0
+        for (q in b) {
+            val x = c * q[0] - s * q[1] + p[0]; val y = s * q[0] + c * q[1] + p[1]
+            var best = 0.0225
+            for (r in a) { val d = (r[0] - x) * (r[0] - x) + (r[1] - y) * (r[1] - y); if (d < best) best = d }
+            sum += sqrt(best)
+        }
+        return sum / b.size
+    }
+
+    /** ICP solo di spostamento: l'angolo resta quello del giroscopio. Toglie il 20% di coppie peggiori. (x, y, angolo, 0, coppie) */
+    private fun icpShift(a: List<FloatArray>, b: List<FloatArray>, guess: DoubleArray): DoubleArray {
+        var tx = guess[0]; var ty = guess[1]; val th = guess[2]
+        val c = kotlin.math.cos(th); val s = kotlin.math.sin(th)
+        var used = 0
+        for (iter in 0 until 40) {
+            val maxD = if (iter < 10) 0.5 else if (iter < 25) 0.25 else 0.12
+            val ds = ArrayList<Double>(); val ex = ArrayList<Double>(); val ey = ArrayList<Double>()
+            for (p in b) {
+                val x = c * p[0] - s * p[1] + tx; val y = s * p[0] + c * p[1] + ty
+                var best = Double.MAX_VALUE; var bx = 0.0; var by = 0.0
+                for (q in a) { val d = (q[0] - x) * (q[0] - x) + (q[1] - y) * (q[1] - y); if (d < best) { best = d; bx = q[0].toDouble(); by = q[1].toDouble() } }
+                val dd = sqrt(best)
+                if (dd > maxD) continue
+                ds += dd; ex += bx - x; ey += by - y
+            }
+            used = ds.size
+            if (used < 8) break
+            val cut = if (used >= 20) ds.sorted()[min((used * 0.8).toInt(), used - 1)] else maxD
+            var sx = 0.0; var sy = 0.0; var n = 0
+            for (i in ds.indices) if (ds[i] <= cut) { sx += ex[i]; sy += ey[i]; n++ }
+            if (n == 0) break
+            tx += sx / n; ty += sy / n
+        }
+        return doubleArrayOf(tx, ty, th, 0.0, used.toDouble())
+    }
+
+    /*
+     * 0.70: allineamento di una fermata alla mappa, più robusto del singolo ICP.
+     * Nel registro 0.68 la fermata 11 (in un angolo stretto, punti a 30–90 cm) dava soluzioni con angoli da −13° a −55°
+     * tutte "buone" (geometria che non fissa la rotazione): scartarla era giusto, e la posizione delle ruote
+     * combaciava meglio con le fermate 12–13 di quella dell'ICP (10,5 contro 11,1 cm di distanza media).
+     * Qui: ICP da 9 partenze (ruote, ±6°, ±12°, ±20 cm); vince la più bassa distanza media troncata; accetto solo se
+     * almeno 3 partenze arrivano allo stesso punto (entro 5 cm e 2°), il salto è < 60 cm e la rotazione < 10°
+     * (il giroscopio è buono). Altrimenti provo il solo spostamento con l'angolo del giroscopio, se migliora di ≥1 cm;
+     * altrimenti tengo le ruote. Prova sul registro: fermata 13 ripartendo da 30 posizioni sbagliate (±30 cm, ±6°)
+     * torna giusta 29 volte (ICP singolo: 20 su 30 anche con ±10°).
+     * Restituisce (x, y, angolo, errore ICP in cm o 0 se non usato) e una descrizione per il registro.
+     */
+    private fun alignStop(map: List<FloatArray>, local: List<FloatArray>, guess: DoubleArray): Pair<DoubleArray, String> {
+        val near = map.filter { hypot(it[0] - guess[0], it[1] - guess[1]) < 4.0 }
+        if (near.size < 15 || local.size < 15) return doubleArrayOf(guess[0], guess[1], guess[2], 0.0) to "ruote (pochi punti)"
+        val g0 = alignScore(near, local, guess)
+        val starts = arrayOf(
+            doubleArrayOf(0.0, 0.0, 0.0), doubleArrayOf(0.0, 0.0, 6.0), doubleArrayOf(0.0, 0.0, -6.0),
+            doubleArrayOf(0.0, 0.0, 12.0), doubleArrayOf(0.0, 0.0, -12.0), doubleArrayOf(0.2, 0.0, 0.0),
+            doubleArrayOf(-0.2, 0.0, 0.0), doubleArrayOf(0.0, 0.2, 0.0), doubleArrayOf(0.0, -0.2, 0.0))
+        val sols = ArrayList<Pair<Double, DoubleArray>>()
+        for (st in starts) {
+            val r = icp(near, local, doubleArrayOf(guess[0] + st[0], guess[1] + st[1], guess[2] + Math.toRadians(st[2])))
+            if (r[4] >= 15) sols += alignScore(near, local, r) to r
+        }
+        var why = "poche coppie"
+        if (sols.isNotEmpty()) {
+            sols.sortBy { it.first }
+            val bs = sols[0].first; val best = sols[0].second
+            val agree = sols.count { hypot(it.second[0] - best[0], it.second[1] - best[1]) < 0.05 && abs(norm(Math.toDegrees(it.second[2] - best[2]))) < 2.0 }
+            val jump = hypot(best[0] - guess[0], best[1] - guess[1])
+            val dth = norm(Math.toDegrees(best[2] - guess[2]))
+            why = when {
+                jump >= 0.6 -> "salto ${(jump * 100).toInt()} cm"
+                abs(dth) >= 10.0 -> "rotazione ${dth.toInt()}°"
+                agree < 3 -> "ambiguo, $agree/${starts.size} partenze concordi"
+                bs > g0 - 0.002 -> "le ruote erano già allineate"
+                else -> ""
+            }
+            if (why.isEmpty()) return doubleArrayOf(best[0], best[1], best[2], best[3]) to
+                "ICP ok ($agree/${starts.size} concordi, ${best[4].toInt()} coppie, spostata ${(jump * 100).toInt()} cm, ${"%.1f".format(dth)}°, distanza media ${"%.1f".format(g0 * 100)}→${"%.1f".format(bs * 100)} cm)"
+        }
+        val t = icpShift(near, local, guess)
+        val ts = alignScore(near, local, t)
+        if (t[4] >= 15 && hypot(t[0] - guess[0], t[1] - guess[1]) < 0.4 && ts < g0 - 0.01)
+            return doubleArrayOf(t[0], t[1], guess[2], 0.0) to
+                "solo spostamento ${(hypot(t[0] - guess[0], t[1] - guess[1]) * 100).toInt()} cm, angolo dal giroscopio ($why; distanza media ${"%.1f".format(g0 * 100)}→${"%.1f".format(ts * 100)} cm)"
+        return doubleArrayOf(guess[0], guess[1], guess[2], 0.0) to "ruote ($why; distanza media ${"%.1f".format(g0 * 100)} cm)"
+    }
+
     /** Ostacolo più vicino (mm) dietro al robot, dalle zone centrali e basse del laser (non il pavimento); null = niente. */
     /**
      * Il laser vede il pavimento dietro alla distanza solita (colonna bassa 18–42 cm in almeno 4 righe su 6)?
@@ -883,45 +1059,190 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         return if (m == Int.MAX_VALUE) null else m
     }
 
+    /** Perché si è fermata l'ultima retromarcia. */
+    private enum class Back { OK, NEAR, STALL, BLOCKED, CLIFF, TILT, LIFTED }
+    private var lastBack = Back.OK
+    /** Distanza (mm) dell'ostacolo visto dal laser quando l'ultima retromarcia si è fermata per [Back.NEAR]. */
+    private var lastBackNearMm = 0
+    /** Direzione "su" a inizio mappa (robot dritto sul pavimento), per capire se è salito su qualcosa. */
+    private var gravity0: FloatArray? = null
+
+    /** Gradi di inclinazione tra la verticale di adesso e [ref] (copia di robot.gravityNow). */
+    private fun tiltFrom(ref: FloatArray?): Double {
+        if (ref == null) return 0.0
+        val g = robot.gravityNow
+        val na = sqrt((ref[0] * ref[0] + ref[1] * ref[1] + ref[2] * ref[2]).toDouble())
+        val nb = sqrt((g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).toDouble())
+        if (na < 1.0 || nb < 1.0) return 0.0
+        val c = ((ref[0] * g[0] + ref[1] * g[1] + ref[2] * g[2]) / (na * nb)).coerceIn(-1.0, 1.0)
+        return Math.toDegrees(kotlin.math.acos(c))
+    }
+
     /**
-     * Retromarcia in linea retta finché le ruote (stima a tempo) dicono [cm]. Si ferma prima se il laser vede
-     * un ostacolo a meno di 20 cm, se un bordo blocca le ruote, o se il laser dice che non si sta muovendo
-     * (ruote che girano a vuoto contro un ostacolo). Restituisce i cm fatti (laser se affidabile, se no ruote).
+     * Retromarcia in linea retta finché le ruote (stima a tempo) dicono [cm]. Si ferma prima se: il laser vede
+     * un ostacolo a meno di 20 cm, i sensori di caduta dietro bloccano le ruote, il robot si inclina (sta salendo
+     * su un bordo di tappeto o sulla base di un mobile: torna giù in avanti), le ruote non avanzano, il laser dice
+     * che non si sta muovendo, o viene sollevato. Il motivo resta in [lastBack].
+     * Restituisce i cm fatti (laser se affidabile, se no ruote), al netto dell'eventuale ritorno in avanti.
      */
     private suspend fun driveBack(cm: Double): Double {
         val odo0 = robot.odometerCm
         val c0 = laser?.let { centre(it) }
+        val grav = robot.gravityNow
         var lastOdo = odo0; var lastAt = SystemClock.elapsedRealtime()
-        var why = "ok"
-        while (abs(robot.odometerCm - odo0) < cm) {
+        var tiltSince = 0L; var maxTilt = 0.0
+        var why = Back.OK; var whyText = "ok"
+        while (odo0 - robot.odometerCm < cm) {
+            if (robot.isLifted) { why = Back.LIFTED; whyText = "sollevato"; break }
             val near = nearBehind()
-            if (near != null && near < 200) { why = "ostacolo dietro a ${near / 10} cm"; break }
+            if (near != null && near < 200) { why = Back.NEAR; lastBackNearMm = near; whyText = "ostacolo dietro a ${near / 10} cm"; break }
+            if (robot.rearDangerNow) { why = Back.CLIFF; whyText = "sensori di caduta dietro"; break }
+            val tilt = tiltFrom(grav); maxTilt = max(maxTilt, tilt)
+            val now = SystemClock.elapsedRealtime()
+            if (tilt > TILT_MAX_DEG) {
+                if (tiltSince == 0L) tiltSince = now
+                else if (now - tiltSince > 250) { why = Back.TILT; whyText = "mi sto inclinando (${tilt.toInt()}°): ostacolo basso"; break }
+            } else tiltSince = 0L
             robot.move(-55, 0, 0.3, raw = true)
             delay(100)
             if (abs(robot.odometerCm - lastOdo) > 0.5) { lastOdo = robot.odometerCm; lastAt = SystemClock.elapsedRealtime() }
-            else if (SystemClock.elapsedRealtime() - lastAt > 2500) { why = "bordo o sensore di caduta"; break }
-            val odo = abs(robot.odometerCm - odo0)
+            else if (SystemClock.elapsedRealtime() - lastAt > 1200) { why = Back.STALL; whyText = "ruote ferme (bordo o sensore di caduta)"; break }
+            val odo = odo0 - robot.odometerCm
             val c = laser?.let { centre(it) }
-            if (odo > 35 && c0 != null && c != null && c0 < 2500 && abs(c0 - c) < 30) { why = "bloccato (il laser non vede avvicinarsi niente)"; break }
+            if (odo > 25 && c0 != null && c != null && c0 < 2500 && abs(c0 - c) < 30) { why = Back.BLOCKED; whyText = "bloccato (il laser non vede avvicinarsi niente)"; break }
         }
         robot.stop()
         delay(300)
-        val odo = abs(robot.odometerCm - odo0)
+        // salito su qualcosa o retro sul vuoto: torno in avanti (da dove sono appena venuto) finché sono di nuovo dritto
+        if (why == Back.TILT || why == Back.CLIFF) forward(10.0, grav)
+        lastBack = why
+        val odo = (odo0 - robot.odometerCm).coerceAtLeast(0.0)
         val c1 = laser?.let { centre(it) }
         val byLaser = if (c0 != null && c1 != null && c0 < 3500) (c0 - c1) / 10.0 else null
-        Trace.log("RETRO chiesti ${cm.toInt()} cm: ruote ${odo.toInt()}, laser ${byLaser?.toInt() ?: "—"} ($why)")
-        return if (byLaser != null && byLaser > -5 && abs(byLaser - odo) < 25) byLaser.coerceAtLeast(0.0) else if (why.startsWith("bloccato")) 0.0 else odo
+        Trace.log("RETRO chiesti ${cm.toInt()} cm: ruote ${odo.toInt()}, laser ${byLaser?.toInt() ?: "—"} ($whyText) incl max ${maxTilt.toInt()}°")
+        return if (byLaser != null && byLaser > -5 && abs(byLaser - odo) < 25) byLaser.coerceAtLeast(0.0) else if (why == Back.BLOCKED) 0.0 else odo
     }
 
-    /** Se il laser è "accecato" (un ostacolo appiccicato dietro), si stacca un po' in avanti. */
-    private suspend fun unstick() {
-        val near = nearBehind() ?: return
-        if (near >= 120) return
+    /**
+     * Avanti di [cm] (alla cieca, ma è la strada da cui è appena venuto in retromarcia). Con [level] si ferma appena
+     * il robot è di nuovo dritto rispetto a quella verticale. Si ferma se si inclina andando avanti. Restituisce i cm fatti.
+     */
+    private suspend fun forward(cm: Double, levelRef: FloatArray? = null): Double {
+        val odo0 = robot.odometerCm
+        val grav = robot.gravityNow
+        val t0 = SystemClock.elapsedRealtime()
+        var lastOdo = odo0; var lastAt = t0
+        while (robot.odometerCm - odo0 < cm && SystemClock.elapsedRealtime() - t0 < 2500) {
+            if (robot.isLifted) break
+            if (levelRef != null && robot.odometerCm - odo0 > 2 && tiltFrom(levelRef) < TILT_MAX_DEG / 2) break
+            if (levelRef == null && tiltFrom(grav) > TILT_MAX_DEG) { Trace.log("MAPPA mi inclino anche andando avanti: mi fermo"); break }
+            robot.move(55, 0, 0.3, raw = true)
+            delay(100)
+            if (abs(robot.odometerCm - lastOdo) > 0.5) { lastOdo = robot.odometerCm; lastAt = SystemClock.elapsedRealtime() }
+            else if (SystemClock.elapsedRealtime() - lastAt > 800) break      // davanti è bloccato (sensori di caduta davanti)
+        }
+        robot.stop()
+        delay(250)
+        return (robot.odometerCm - odo0).coerceAtLeast(0.0)
+    }
+
+    /** Se il laser è "accecato" (un ostacolo appiccicato dietro), si stacca un po' in avanti. Restituisce i cm fatti. */
+    private suspend fun unstick(): Double {
+        val near = nearBehind() ?: return 0.0
+        if (near >= 120) return 0.0
         Trace.log("MAPPA ostacolo dietro a ${near / 10} cm: mi stacco in avanti")
+        return forward(10.0)
+    }
+
+    private class TurnResult(val ok: Boolean, val fwdCm: Double)
+
+    /** Gira e restituisce i gradi girati davvero secondo il giroscopio (si arrende presto se è incastrato). */
+    private suspend fun turnChecked(deg: Double, right: Boolean, tol: Double): Double {
+        val h0 = robot.heading
+        robot.turnDegrees(deg, right, tolDeg = tol, stallMs = TURN_STALL_MS)
+        waitTurn()
+        return abs(robot.heading - h0)
+    }
+
+    /**
+     * Gira di [deg]; se non ci riesce (incastrato contro una gamba di sedia o un mobile) si stacca in avanti e
+     * riprova una volta. ok = ha girato; fwdCm = cm fatti in avanti per staccarsi (per aggiornare la posizione).
+     */
+    private suspend fun turnFree(deg: Double, right: Boolean, tol: Double): TurnResult {
+        val need = min(3.0, deg * 0.5)
+        val got = turnChecked(deg, right, tol)
+        if (got >= need) return TurnResult(true, 0.0)
+        if (robot.isLifted) return TurnResult(false, 0.0)
+        Trace.log("MAPPA non riesco a girare (${"%.1f".format(got)}° di ${deg.toInt()}): mi stacco in avanti e riprovo")
+        val f = forward(8.0)
+        val got2 = turnChecked(max(1.0, deg - got), right, tol)
+        return TurnResult(got2 >= min(3.0, (deg - got) * 0.5), f)
+    }
+
+    /**
+     * Sollevato (o rimasto inclinato su qualcosa): fermo, chiedo di essere rimesso giù e aspetto fino a [maxMs].
+     * true = di nuovo a terra da 2 s; false = nessuno mi ha rimesso giù (la mappa va salvata e chiusa).
+     */
+    private suspend fun waitPutDown(maxMs: Long = 60_000): Boolean {
+        robot.stop()
+        Trace.log("MAPPA sollevato o inclinato: aspetto di essere rimesso giù")
+        say("Sono sollevato o inclinato: rimettimi giù sul pavimento e riparto da solo (aspetto un minuto).")
+        speak("Rimettimi giù, per favore.")
+        val t0 = SystemClock.elapsedRealtime(); var okSince = 0L
+        while (SystemClock.elapsedRealtime() - t0 < maxMs) {
+            val now = SystemClock.elapsedRealtime()
+            // a terra: almeno 3 sensori di caduta vedono il pavimento e il robot è dritto (o il laser vede il pavimento
+            // dietro alla distanza solita: la "verticale" di partenza può essere cambiata se la testa si è spostata)
+            val down = !robot.isLifted && robot.cliffValues.count { it != 0 } >= 3 &&
+                (tiltFrom(gravity0) < TILT_LIFTED_DEG || laser?.let { floorBehind(it) } == true)
+            if (!down) okSince = 0L else if (okSince == 0L) okSince = now else if (now - okSince > 2000) { Trace.log("MAPPA rimesso giù: riparto"); return true }
+            delay(100)
+        }
+        Trace.log("MAPPA nessuno mi ha rimesso giù in ${maxMs / 1000} s")
+        return false
+    }
+
+    /** Sollevato: aspetta di essere rimesso giù; se nessuno lo fa, errore (la mappa viene salvata e la prova chiusa). */
+    private suspend fun putDownOrQuit() {
+        if (!waitPutDown()) throw IllegalStateException("mi hai sollevato e non mi hai rimesso giù: mi fermo")
+    }
+
+    /**
+     * A inizio fermata: se il robot è rimasto inclinato (salito su un bordo o sulla base di un mobile) o sollevato,
+     * il giro col laser verrebbe sbagliato. Provo a scendere in avanti; se non basta aspetto di essere rimesso giù.
+     * Restituisce i cm fatti in avanti; lancia un errore se nessuno lo rimette giù.
+     */
+    private suspend fun ensureLevel(): Double {
+        if (!robot.isLifted && tiltFrom(gravity0) < TILT_LIFTED_DEG) return 0.0
+        if (!robot.isLifted && robot.cliffValues.all { it != 0 } && laser?.let { floorBehind(it) } == true) {
+            // tutti i sensori vedono il pavimento e il laser lo vede dietro alla distanza solita: è la testa che si è
+            // mossa, non il robot. Prendo questa come nuova verticale.
+            Trace.log("MAPPA verticale cambiata di ${tiltFrom(gravity0).toInt()}° ma sono a terra: la aggiorno")
+            gravity0 = robot.gravityNow
+            return 0.0
+        }
+        var f = 0.0
+        if (!robot.isLifted) {
+            Trace.log("MAPPA sono inclinato di ${tiltFrom(gravity0).toInt()}°: provo a scendere in avanti")
+            f = forward(12.0, gravity0)
+            if (!robot.isLifted && tiltFrom(gravity0) < TILT_LIFTED_DEG) return f
+        }
+        if (!waitPutDown()) throw IllegalStateException("mi hai sollevato (o sono rimasto inclinato) e non mi hai rimesso giù")
+        return f
+    }
+
+    /**
+     * Si stacca in avanti di qualche cm (il contrario della retromarcia [dir], radianti nel mondo) e restituisce
+     * la nuova posizione stimata dalle ruote. Serve dopo un blocco contro un ostacolo che il laser non vede.
+     */
+    private suspend fun detachForward(px: Double, py: Double, dir: Double): DoubleArray {
+        val o0 = robot.odometerCm
         robot.move(55, 0, 0.6, raw = true)
         delay(900)
         robot.stop()
         delay(300)
+        val dd = ((robot.odometerCm - o0) / 100.0).coerceIn(0.0, 0.3)
+        return doubleArrayOf(px - dd * kotlin.math.cos(dir), py + dd * kotlin.math.sin(dir))
     }
 
     /** Spazio libero (m) dalla posizione [x],[y] verso la direzione [b] (gradi), guardando i punti vicini a quella direzione. */
@@ -974,14 +1295,36 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
     }
 
+    /** Spazio mai visto (celle da 10 cm) che il laser vedrebbe dalla posizione del robot, calcolato dall'ultimo piano. */
+    private var lastHereGain = 0
+    /** Perché l'ultimo piano non ha trovato mete (per il messaggio di fine). */
+    private var lastPlanWhy = ""
+
+    /**
+     * Memoria dell'esplorazione tra una fermata e l'altra:
+     * [goal] = la frontiera scelta l'ultima volta (ci si va fino in fondo, niente avanti e indietro);
+     * [closed] = fermate fatte in zone finite: le frontiere che nascono dopo in quelle zone (ombre dietro i mobili,
+     * rumore) non contano più, così non torna nelle stanze già fatte.
+     */
+    private class ExploreMem {
+        var goal: DoubleArray? = null
+        val closed = ArrayList<DoubleArray>()
+    }
+
     /**
      * Esplorazione a frontiere. Costruisce la griglia dai giri fatti (raggi laser = libero, punto colpito = occupato),
-     * allarga gli ostacoli di 20 cm (mezzo robot + margine), cerca le "frontiere" (celle libere accanto a celle mai viste)
-     * raggiungibili, sceglie il varco più grande e vicino, e restituisce le tappe in linea retta (al massimo 3 m in tutto).
+     * cerca le "frontiere" (celle libere accanto a celle mai viste) raggiungibili e sceglie il varco più grande e vicino.
+     * Il percorso tiene il robot ad almeno 15 cm dai punti visti (distanza vera, non a celle: un passaggio da 55 cm resta
+     * aperto). La fermata non è il bordo della frontiera ma, lì vicino, il punto da cui il laser vedrebbe più spazio nuovo;
+     * se da nessun punto si vedrebbe abbastanza (40 celle = 0,4 m², di più se la strada è lunga) il varco non è utile.
+     * Restituisce le tappe in linea retta (al massimo 5 m in tutto); null = niente di utile e raggiungibile ([lastPlanWhy]).
+     * Scelta della frontiera: divide lo spazio in "zone" separate dalle porte (passaggi stretti) e finisce prima la zona
+     * dove si trova; quando la zona è finita la chiude per sempre e va alla frontiera nuova più vicina fuori dalle zone
+     * chiuse (così non torna nelle stanze già fatte). Le ombre dietro i mobili (buchi chiusi piccoli) non contano.
      */
     private fun planFrontier(scans: List<Pair<DoubleArray, List<FloatArray>>>, opens: List<List<FloatArray>>, trail: List<DoubleArray>,
                              px: Double, py: Double, failed: List<DoubleArray>, escape: Int = 3,
-                             walls: List<DoubleArray> = emptyList()): Pair<List<DoubleArray>, String>? {
+                             walls: List<DoubleArray> = emptyList(), mem: ExploreMem? = null): Pair<List<DoubleArray>, String>? {
         var minX = px; var maxX = px; var minY = py; var maxY = py
         for ((_, pts) in scans) for (p in pts) { minX = min(minX, p[0].toDouble()); maxX = max(maxX, p[0].toDouble()); minY = min(minY, p[1].toDouble()); maxY = max(maxY, p[1].toDouble()) }
         val g = Occ(minX - 1.0, minY - 1.0, ((maxX - minX + 2) / 0.1).toInt() + 1, ((maxY - minY + 2) / 0.1).toInt() + 1)
@@ -1024,6 +1367,19 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         for (t in trail) g.line(g.ix(t[0]), g.iy(t[1]), g.ix(t[2]), g.iy(t[3])) { i, j -> if (g.ok(i, j)) passable[j * g.w + i] = true; true }
         for ((o, _) in scans) { val i = g.ix(o[0]); val j = g.iy(o[1]); if (g.ok(i, j)) passable[j * g.w + i] = true }
         for (w in walls) { val i = g.ix(w[0]); val j = g.iy(w[1]); if (g.ok(i, j) && !(i == g.ix(px) && j == g.iy(py))) passable[j * g.w + i] = false }
+        // distanza vera (m) di ogni cella dal punto-ostacolo più vicino (punti del laser e ostacoli trovati in retromarcia).
+        // Per il percorso conta questa, non l'allargamento a celle (che poteva chiudere un passaggio da 60–70 cm).
+        val clr = DoubleArray(g.w * g.h) { 9.0 }
+        fun addClr(x: Double, y: Double) {
+            val i0 = g.ix(x); val j0 = g.iy(y)
+            for (jj in max(0, j0 - 2)..min(g.h - 1, j0 + 2)) for (ii in max(0, i0 - 2)..min(g.w - 1, i0 + 2)) {
+                val d = hypot(g.cx(ii) - x, g.cy(jj) - y)
+                if (d < clr[jj * g.w + ii]) clr[jj * g.w + ii] = d
+            }
+        }
+        for ((_, pts) in scans) for (p in pts) addClr(p[0].toDouble(), p[1].toDouble())
+        for (w in walls) addClr(w[0], w[1])
+        val bpath = BooleanArray(g.w * g.h) { clr[it] < 0.15 }     // centro del robot ad almeno 15 cm dagli ostacoli
         // BFS dal robot sulle celle libere non bloccate
         val start = g.iy(py) * g.w + g.ix(px)
         val dist = IntArray(g.w * g.h) { -1 }; val parent = IntArray(g.w * g.h) { -1 }
@@ -1034,10 +1390,11 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 val ni = ci + di; val nj = cj + dj
                 if (!g.ok(ni, nj)) continue
                 val n = nj * g.w + ni
-                // vicino al robot (30 cm) si può passare anche se "troppo vicino" a un ostacolo: è lì che si trova adesso
-                val nearStart = abs(ni - start % g.w) <= escape && abs(nj - start / g.w) <= escape
+                // vicino al robot (30 cm) si può passare anche se "troppo vicino" a un ostacolo: è lì che si trova adesso.
+                // Ma non rasente (sotto 8,5 cm): lì il robot strisciava contro le gambe dei tavoli e si incastrava.
+                val nearStart = abs(ni - start % g.w) <= escape && abs(nj - start / g.w) <= escape && clr[n] >= 0.085
                 if (dist[n] >= 0) continue
-                if (!passable[n] && ((blocked[n] && !nearStart) || g.s[n].toInt() != 1)) continue
+                if (!passable[n] && ((bpath[n] && !nearStart) || g.s[n].toInt() != 1)) continue
                 dist[n] = dist[c] + 1; parent[n] = c; q.add(n)
             }
         }
@@ -1048,8 +1405,60 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             // accanto a una cella mai vista che non sia a ridosso di un muro (i buchi tra i punti di un muro non contano)
             return arrayOf(1 to 0, -1 to 0, 0 to 1, 0 to -1).any { (di, dj) -> g.ok(i + di, j + dj) && g.s[(j + dj) * g.w + i + di].toInt() == 0 && !blocked[(j + dj) * g.w + i + di] }
         }
+        // celle mai viste collegate a una frontiera (fino a [cap], entro 1,5 m): dietro una porta sono tante
+        fun unknownBehind(cl: List<Int>, cap: Int = 60, rad: Int = 15): Int {
+            val c0i = cl[0] % g.w; val c0j = cl[0] / g.w
+            val vis = HashSet<Int>(); val qq = ArrayDeque<Int>()
+            for (c in cl) for ((di, dj) in arrayOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)) {
+                val ni = c % g.w + di; val nj = c / g.w + dj
+                if (!g.ok(ni, nj)) continue
+                val n = nj * g.w + ni
+                if (g.s[n].toInt() == 0 && !blocked[n] && vis.add(n)) qq.add(n)
+            }
+            while (qq.isNotEmpty() && vis.size < cap) {
+                val c = qq.removeFirst()
+                for ((di, dj) in arrayOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)) {
+                    val ni = c % g.w + di; val nj = c / g.w + dj
+                    if (!g.ok(ni, nj) || abs(ni - c0i) > rad || abs(nj - c0j) > rad) continue
+                    val n = nj * g.w + ni
+                    if (g.s[n].toInt() == 0 && vis.add(n)) qq.add(n)
+                }
+            }
+            return vis.size
+        }
         val seen = BooleanArray(g.w * g.h)
-        var best: Int? = null; var bestScore = 0.0; var bestSize = 0
+        var nClusters = 0; var nFailed = 0; var nShadow = 0
+        val n4 = arrayOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
+        // celle mai viste "dietro" la frontiera (4-vicini, non a ridosso di ostacoli, entro 2 m, al massimo 400):
+        // un'ombra dietro un mobile è un buco chiuso piccolo, una stanza nuova oltre una porta è grande
+        fun holeBehind(cluster: List<Int>): Int {
+            var ci = 0.0; var cj = 0.0
+            for (k in cluster) { ci += k % g.w; cj += k / g.w }
+            ci /= cluster.size; cj /= cluster.size
+            val got = HashSet<Int>(); val st = ArrayDeque<Int>()
+            for (k in cluster) {
+                val i = k % g.w; val j = k / g.w
+                for ((di, dj) in n4) {
+                    if (!g.ok(i + di, j + dj)) continue
+                    val n = (j + dj) * g.w + i + di
+                    if (g.s[n].toInt() == 0 && !blocked[n] && got.add(n)) st.addLast(n)
+                }
+            }
+            while (st.isNotEmpty() && got.size < 400) {
+                val k = st.removeLast(); val i = k % g.w; val j = k / g.w
+                for ((di, dj) in n4) {
+                    val ni = i + di; val nj = j + dj
+                    if (!g.ok(ni, nj)) continue
+                    val n = nj * g.w + ni
+                    if (g.s[n].toInt() != 0 || blocked[n]) continue
+                    if (hypot(ni - ci, nj - cj) > 20.0) continue
+                    if (got.add(n)) st.addLast(n)
+                }
+            }
+            return got.size
+        }
+        class Cand(val cells: List<Int>, val near: Int, val d: Double, val tx: Double, val ty: Double)
+        val cands = ArrayList<Cand>()
         for (c in 0 until g.w * g.h) {
             if (seen[c] || !isFrontier(c)) continue
             val cluster = ArrayList<Int>(); val cq = ArrayDeque<Int>(); cq.add(c); seen[c] = true
@@ -1062,41 +1471,214 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     if (!seen[n] && isFrontier(n)) { seen[n] = true; cq.add(n) }
                 }
             }
-            if (cluster.size < 5) continue                         // meno di 50 cm: ombre dietro piccoli mobili
+            nClusters++
+            // meno di 50 cm: ombre dietro piccoli mobili. Ma una porta stretta vista di sbieco dà anche solo 2–4 celle:
+            // la tengo se dietro c'è tanto spazio mai visto
+            if (cluster.size < 5 && (cluster.size < 2 || unknownBehind(cluster) < 40)) continue
+            // un arco di frontiera che parte vicino al robot e prosegue lontano: conta solo la parte lontana
+            // (prima l'arco intero veniva scartato come "troppo vicino" e una stanza restava a metà)
+            val far = cluster.filter { dist[it] * 0.1 >= 0.8 }
+            if (far.isNotEmpty() && far.size < cluster.size) { cluster.clear(); cluster.addAll(far) }
             val near = cluster.minByOrNull { dist[it] }!!
             val d = dist[near] * 0.1
-            if (d < 0.8) continue                                 // troppo vicino: lo vedrebbe già da qui
+            // ci è praticamente sopra. (Prima era 0,8 m: una frontiera a 0,5–0,8 m che il giro non aveva risolto,
+            // es. l'imbocco del corridoio visto di sbieco, veniva scartata e la casa risultava "finita" a metà.)
+            if (d < 0.5) continue
             val tx = g.cx(near % g.w); val ty = g.cy(near / g.w)
-            if (failed.any { hypot(it[0] - tx, it[1] - ty) < 0.6 }) continue
-            // già esplorato: i "buchi" vicino a una fermata fatta sono ombre dietro i mobili, non stanze nuove
-            val newCells = cluster.count { k -> val x = g.cx(k % g.w); val y = g.cy(k / g.w); scans.all { hypot(it.first[0] - x, it.first[1] - y) >= 1.2 } }
-            if (newCells < 3) continue
-            // prima il vicino: finisce la zona dove si trova invece di tornare indietro nelle stanze già fatte
-            val score = cluster.size / ((1.0 + d) * (1.0 + d))
-            if (score > bestScore) { bestScore = score; best = near; bestSize = cluster.size }
+            if (failed.any { hypot(it[0] - tx, it[1] - ty) < 0.6 }) { nFailed++; continue }
+            // ombra dietro un mobile in una stanza già vista: dietro c'è solo un buco chiuso piccolo (< 0,3 m²)
+            if (holeBehind(cluster) < 30) { nShadow++; continue }
+            cands += Cand(cluster, near, d, tx, ty)
         }
-        val target = best ?: return null
+        if (cands.isEmpty()) {
+            mem?.goal = null
+            lastPlanWhy = when {
+                nClusters == 0 -> "non c'è più spazio inesplorato raggiungibile"
+                nFailed > 0 -> "restano $nFailed zone dove mi sono bloccato (ostacoli), le altre sono già viste"
+                else -> "restano solo angoli già visti o troppo piccoli ($nShadow ombre dietro i mobili)"
+            }
+            return null
+        }
+        // --- zone: lo spazio raggiungibile diviso dai passaggi stretti (porte, corridoi, fessure tra mobile e muro) ---
+        // passaggio = cella con ostacoli vicini da due lati opposti (larghezza fino a 1,1 m)
+        val pw = 11
+        val psg = BooleanArray(g.w * g.h)
+        val axes = arrayOf(intArrayOf(1, 0), intArrayOf(0, 1), intArrayOf(1, 1), intArrayOf(1, -1))
+        for (c in 0 until g.w * g.h) {
+            if (dist[c] < 0) continue
+            val ci = c % g.w; val cj = c / g.w
+            for (ax in axes) {
+                val step = if (ax[0] != 0 && ax[1] != 0) 1.414 else 1.0
+                var d1 = -1; var d2 = -1
+                for (t in 1..pw) {
+                    val i = ci + ax[0] * t; val j = cj + ax[1] * t
+                    if (!g.ok(i, j)) break
+                    if (g.s[j * g.w + i].toInt() == 2) { d1 = t; break }
+                }
+                if (d1 < 0) continue
+                for (t in 1..pw) {
+                    val i = ci - ax[0] * t; val j = cj - ax[1] * t
+                    if (!g.ok(i, j)) break
+                    if (g.s[j * g.w + i].toInt() == 2) { d2 = t; break }
+                }
+                if (d2 < 0) continue
+                if ((d1 + d2) * step <= pw) { psg[c] = true; break }
+            }
+        }
+        // zone = pezzi collegati dello stesso tipo (largo / passaggio); i pezzi sotto 15 celle (porte) restano senza zona
+        val lab = IntArray(g.w * g.h) { -1 }
+        val zsize = ArrayList<Int>()
+        for (c in 0 until g.w * g.h) {
+            if (dist[c] < 0 || lab[c] >= 0) continue
+            val kind = psg[c]; val zl = zsize.size
+            lab[c] = zl; val zq = ArrayDeque<Int>(); zq.add(c); var sz = 0
+            while (zq.isNotEmpty()) {
+                val k = zq.removeFirst(); sz++
+                val ki = k % g.w; val kj = k / g.w
+                for ((di, dj) in n4) {
+                    val ni = ki + di; val nj = kj + dj
+                    if (!g.ok(ni, nj)) continue
+                    val n = nj * g.w + ni
+                    if (dist[n] < 0 || lab[n] >= 0 || psg[n] != kind) continue
+                    lab[n] = zl; zq.add(n)
+                }
+            }
+            zsize += sz
+        }
+        for (c in 0 until g.w * g.h) if (lab[c] >= 0 && zsize[lab[c]] < 15) lab[c] = -1
+        fun zoneAt(x: Double, y: Double, dx: Double = 0.0, dy: Double = 0.0): Int {
+            val i = g.ix(x); val j = g.iy(y)
+            if (g.ok(i, j) && lab[j * g.w + i] >= 0) return lab[j * g.w + i]
+            // in una porta: la zona verso cui stava andando (direzione dell'ultimo tratto percorso)
+            if (dx != 0.0 || dy != 0.0) for (s in 1..8) {
+                val ii = Math.round(i + dx * s).toInt(); val jj = Math.round(j + dy * s).toInt()
+                if (g.ok(ii, jj) && lab[jj * g.w + ii] >= 0) return lab[jj * g.w + ii]
+            }
+            for (r in 1..8) for (jj in j - r..j + r) for (ii in i - r..i + r) if (g.ok(ii, jj) && lab[jj * g.w + ii] >= 0) return lab[jj * g.w + ii]
+            return -1
+        }
+        fun zoneOf(cells: List<Int>): Int {
+            val cnt = HashMap<Int, Int>()
+            for (k in cells) if (lab[k] >= 0) cnt[lab[k]] = (cnt[lab[k]] ?: 0) + 1
+            if (cnt.isNotEmpty()) return cnt.maxByOrNull { it.value }!!.key
+            // frontiera dentro una porta: la zona raggiungibile più vicina
+            val got = HashSet<Int>(cells); val zq = ArrayDeque<Int>(cells)
+            while (zq.isNotEmpty()) {
+                val k = zq.removeFirst()
+                if (lab[k] >= 0) return lab[k]
+                val ki = k % g.w; val kj = k / g.w
+                for ((di, dj) in n4) {
+                    if (!g.ok(ki + di, kj + dj)) continue
+                    val n = (kj + dj) * g.w + ki + di
+                    if (dist[n] >= 0 && got.add(n)) zq.add(n)
+                }
+            }
+            return -1
+        }
+        var mdx = 0.0; var mdy = 0.0
+        trail.lastOrNull()?.let { t ->
+            val l = hypot(t[2] - t[0], t[3] - t[1])
+            if (hypot(t[2] - px, t[3] - py) < 0.5 && l > 0.05) { mdx = (t[2] - t[0]) / l; mdy = (t[3] - t[1]) / l }
+        }
+        val zr = zoneAt(px, py, mdx, mdy)
+        val zones = cands.map { zoneOf(it.cells) }
+        // memoria: una zona dove ho fatto fermate e che non ha più frontiere è finita → la chiudo per sempre
+        if (mem != null) {
+            val openZones = zones.toHashSet()
+            for ((o, _) in scans) {
+                val zo = zoneAt(o[0], o[1])
+                if (zo >= 0 && zo !in openZones && mem.closed.none { it[0] == o[0] && it[1] == o[1] }) mem.closed += doubleArrayOf(o[0], o[1])
+            }
+        }
+        val closedZones = HashSet<Int>()
+        mem?.closed?.forEach { val z = zoneAt(it[0], it[1]); if (z >= 0) closedZones += z }
+        val here = cands.indices.filter { zr >= 0 && zones[it] == zr }
+        var why: String
+        var pool: List<Cand>
+        if (here.isNotEmpty()) {
+            pool = here.map { cands[it] }; why = "finisco questa zona"
+        } else {
+            // zona finita: frontiera nuova più vicina, ma non nelle zone chiuse (le frontiere dentro una porta restano buone)
+            pool = cands.indices.filter { zones[it] !in closedZones || cands[it].cells.none { k -> lab[k] >= 0 } }.map { cands[it] }
+            why = "zona finita, vado alla frontiera nuova più vicina"
+        }
+        // una volta scelta una meta ci si va fino in fondo (anche se la strada è più lunga di 3 m e serve una fermata in mezzo)
+        val goal = mem?.goal
+        if (goal != null) { val keep = pool.filter { hypot(it.tx - goal[0], it.ty - goal[1]) < 1.0 }; if (keep.isNotEmpty()) pool = keep }
+        // spazio mai visto che il laser vedrebbe da una cella: 60 raggi fino a 1,9 m, fermi al primo ostacolo
+        // (e ai buchi tra i punti di un muro: quello che c'è di là non conta)
+        fun gain(c: Int): Int {
+            val i0 = c % g.w; val j0 = c / g.w
+            val cnt = HashSet<Int>()
+            for (k in 0 until 60) {
+                val a = Math.toRadians(k * 6.0); val ca = kotlin.math.cos(a); val sa = kotlin.math.sin(a)
+                for (st in 1 until 20) {
+                    val ii = kotlin.math.floor(i0 + 0.5 + ca * st).toInt(); val jj = kotlin.math.floor(j0 + 0.5 + sa * st).toInt()
+                    if (!g.ok(ii, jj)) break
+                    val n = jj * g.w + ii
+                    if (g.s[n].toInt() == 2) break
+                    if (g.s[n].toInt() == 0) { if (blocked[n]) break; cnt.add(n) }
+                }
+            }
+            return cnt.size
+        }
+        lastHereGain = gain(start)
+        // ordine dei varchi: prima quelli della zona dove sono (o la meta già scelta), poi gli altri fuori dalle zone chiuse,
+        // dal più vicino. Per ciascuno, il punto di fermata: tra le celle raggiungibili entro 1 m dal varco, lontane almeno
+        // 50 cm dalle fermate fatte e dai posti dove si è bloccato, quella che vede più spazio nuovo. Se nemmeno la migliore
+        // vede abbastanza (60 celle + 8 per ogni metro di strada oltre i 2 m) il varco non è utile e passo al successivo.
+        val ordered = ArrayList<Cand>()
+        for (cd in pool.sortedBy { it.d }) ordered += cd
+        val others = cands.indices.filter { cands[it] !in pool && (zones[it] !in closedZones || cands[it].cells.none { k -> lab[k] >= 0 }) }
+        for (i in others.sortedBy { cands[it].d }) ordered += cands[i]
+        val reach = (0 until g.w * g.h).filter { dist[it] >= 3 && (!bpath[it] || passable[it]) }
+        var target = -1; var bestSize = 0; var bestGain = 0; var pick: Cand? = null
+        for (cd in ordered) {
+            val cl = cd.cells; val near = cd.near
+            val fx = DoubleArray(cl.size) { g.cx(cl[it] % g.w) }; val fy = DoubleArray(cl.size) { g.cy(cl[it] / g.w) }
+            var bv = -1.0; var bc = -1; var bg = 0
+            for (c in reach) {
+                val x = g.cx(c % g.w); val y = g.cy(c / g.w)
+                var md = Double.MAX_VALUE
+                for (k in fx.indices) { val d = hypot(fx[k] - x, fy[k] - y); if (d < md) md = d }
+                if (md > 1.0) continue
+                if (scans.any { hypot(it.first[0] - x, it.first[1] - y) < 0.5 }) continue
+                if (failed.any { hypot(it[0] - x, it[1] - y) < 0.6 }) continue
+                val gn = gain(c)
+                val v = gn / (1.0 + 0.05 * max(0, dist[c] - dist[near]))
+                if (v > bv) { bv = v; bc = c; bg = gn }
+            }
+            if (bc >= 0 && bg >= 60 + 8 * max(0.0, dist[bc] * 0.1 - 2.0)) { target = bc; bestSize = cl.size; bestGain = bg; pick = cd; break }
+        }
+        mem?.goal = pick?.let { doubleArrayOf(it.tx, it.ty) }
+        if (target < 0) {
+            lastPlanWhy = "restano ${cands.size} angoli, ma da lì non vedrei niente di utile (zone chiuse: ${closedZones.size})"
+            return null
+        }
+        if (pick !in pool) why = "zona finita, vado alla frontiera nuova più vicina"
         // percorso → tappe in linea retta
         val cells = ArrayList<Int>(); var c = target
         while (c >= 0) { cells += c; c = parent[c] }
         cells.reverse()
+        // tratto diritto possibile se tutte le celle sulla linea sono raggiungibili (stesse regole della BFS:
+        // prima, vicino al robot, il percorso usciva a passi di 10 cm)
         fun clear(a: Int, b: Int): Boolean {
             var ok = true
-            g.line(a % g.w, a / g.w, b % g.w, b / g.w) { i, j -> val n = j * g.w + i; if (!passable[n] && (blocked[n] || g.s[n].toInt() != 1)) { ok = false; false } else true }
+            g.line(a % g.w, a / g.w, b % g.w, b / g.w) { i, j -> if (dist[j * g.w + i] < 0) { ok = false; false } else true }
             return ok
         }
         val wps = ArrayList<DoubleArray>(); var from = 0; var total = 0.0; var lx = px; var ly = py
-        while (from < cells.size - 1 && total < 3.0) {
+        while (from < cells.size - 1 && total < 5.0) {
             var to = cells.size - 1
             while (to > from + 1 && !clear(cells[from], cells[to])) to--
             var wx = g.cx(cells[to] % g.w); var wy = g.cy(cells[to] / g.w)
             val seg = hypot(wx - lx, wy - ly)
-            if (total + seg > 3.0) { val f = (3.0 - total) / seg; wx = lx + (wx - lx) * f; wy = ly + (wy - ly) * f }
+            if (total + seg > 5.0) { val f = (5.0 - total) / seg; wx = lx + (wx - lx) * f; wy = ly + (wy - ly) * f }
             total += hypot(wx - lx, wy - ly)
             wps += doubleArrayOf(wx, wy); lx = wx; ly = wy; from = to
         }
-        if (wps.isEmpty()) return null
-        return wps to "spazio inesplorato largo ${bestSize * 10} cm a ${(dist[target] * 10)} cm di strada"
+        if (wps.isEmpty()) { lastPlanWhy = "la meta è dove sono già"; return null }
+        return wps to "spazio inesplorato largo ${bestSize * 10} cm, da lì vedrei ${bestGain / 100.0} m² nuovi, a ${(dist[target] * 10)} cm di strada ($why; zone chiuse: ${closedZones.size})"
     }
 
     private class Room(val ox: Double, val oy: Double, val prof: DoubleArray, var stops: Int = 1) {
@@ -1230,6 +1812,10 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             val rooms = ArrayList<Room>()                  // stanze riconosciute (centro = prima fermata lì)
             val failed = ArrayList<DoubleArray>()         // mete dove non è riuscito ad andare
             val walls = ArrayList<DoubleArray>()          // ostacoli invisibili al laser trovati andando in retromarcia
+            val blockedTries = ArrayList<DoubleArray>()   // tratte fallite: (x, y da dove, direzione in gradi) — da lì non le ripeto
+            val blockedTargets = ArrayList<DoubleArray>() // mete verso cui si è bloccato (dopo 4 volte la meta è "fallita")
+            var houseDone = false                         // finita da sola: niente più spazio nuovo utile e raggiungibile
+            val mem = ExploreMem()                        // meta scelta e zone già finite (per non tornare nelle stanze fatte)
             val scans = ArrayList<Pair<DoubleArray, List<FloatArray>>>()   // per fermata: posizione e punti (mondo)
             val trail = ArrayList<DoubleArray>()          // tratti percorsi (x1, y1, x2, y2): lì è libero
             val opens = ArrayList<List<FloatArray>>()     // per fermata: direzioni senza ritorno (mondo)
@@ -1240,17 +1826,25 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 level()
                 robot.startHeading()
                 robot.mappingFloor = true
+                delay(500)                                 // il sensore di gravità parte col giroscopio
+                gravity0 = robot.gravityNow                // verticale col robot dritto sul pavimento
                 var px = 0.0; var py = 0.0; var pth = 0.0
+                /** Sposta la posizione stimata di [back] m in retromarcia (negativo = in avanti), con il muso a [h] gradi. */
+                fun shift(back: Double, h: Double) { val dir = Math.toRadians(h + 180); px += back * kotlin.math.cos(dir); py -= back * kotlin.math.sin(dir) }
+                var stuckStations = 0                      // fermate di fila da cui non è riuscito a spostarsi
                 for (n in 1..MAX_STATIONS) {
                     Trace.log("MAPPA inizio fermata $n")
-                    unstick()
+                    val hU = robot.heading - Math.toDegrees(pth)
+                    val fU = unstick() + ensureLevel()
+                    if (fU > 0) shift(-fU / 100, hU)
                     val (local, mm) = kotlinx.coroutines.withTimeout(240_000) { scan360("Fermata $n") }
                     var err = 0.0
                     if (map.isNotEmpty()) {
-                        val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { icp(map, local, doubleArrayOf(px, py, pth)) }
-                        val jump = hypot(r[0] - px, r[1] - py)
-                        if (r[4] >= 15 && jump < 0.6 && abs(r[2] - pth) < Math.toRadians(15.0)) { px = r[0]; py = r[1]; pth = r[2]; err = r[3] }
-                        else log.appendLine("Fermata $n: allineamento scartato (${r[4].toInt()} punti, salto ${(jump * 100).toInt()} cm): uso le ruote")
+                        // 0.70: ICP da più partenze, accettato solo se concorde (vedi alignStop); se no solo spostamento o ruote
+                        val (r, how) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { alignStop(map, local, doubleArrayOf(px, py, pth)) }
+                        Trace.log("MAPPA fermata $n allineamento: $how")
+                        if (!how.startsWith("ICP ok")) log.appendLine("Fermata $n: allineamento $how")
+                        px = r[0]; py = r[1]; pth = r[2]; err = r[3]
                     }
                     val c = kotlin.math.cos(pth); val s = kotlin.math.sin(pth)
                     val world = local.map { p -> floatArrayOf((c * p[0] - s * p[1] + px).toFloat(), (s * p[0] + c * p[1] + py).toFloat()) }
@@ -1273,39 +1867,122 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     // Fermate distanti almeno SPACING l'una dall'altra e passi fino a 1,8 m: un ambiente normale = 2–3 giri.
                     if (!singleRoom) {
                         // tutta la casa: esplorazione a "frontiere" — va al bordo tra spazio visto libero e spazio mai visto,
-                        // seguendo un percorso tra gli ostacoli (anche oltre le porte), e rifà il giro solo lì
-                        val plan = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { planFrontier(scans, opens, trail, px, py, failed, walls = walls)
-                            ?: planFrontier(scans, opens, trail, px, py, failed, escape = 6, walls = walls) }   // incastrato tra i mobili: prova a uscire
-                        if (plan == null) { log.appendLine("Non c'è più spazio inesplorato raggiungibile: casa finita."); break }
-                        val (wps, info) = plan
-                        Trace.log("MAPPA esploro: $info, tappe ${wps.joinToString(" ") { "(${(it[0] * 100).toInt()},${(it[1] * 100).toInt()})" }}")
-                        log.appendLine("Fermata $n → $info")
-                        var moved = 0.0
-                        for (wp in wps) {
-                            val dx = wp[0] - px; val dy = wp[1] - py
-                            val seg = hypot(dx, dy)
-                            if (seg < 0.15 || (seg < 0.35 && wp !== wps.last())) continue   // tappe minuscole: le salto
-                            val b = Math.toDegrees(atan2(-dy, dx))
-                            val turn = norm(b - 180 - (robot.heading - Math.toDegrees(pth)))
-                            say("Esploro: ${info}. Giro di ${turn.toInt()}° e indietro di ${(seg * 100).toInt()} cm…")
-                            if (abs(turn) > 3) { robot.turnDegrees(abs(turn), right = turn < 0); waitTurn() }
-                            val h2 = robot.heading - Math.toDegrees(pth)
-                            val done = kotlinx.coroutines.withTimeout(30_000L + (seg * 20_000).toLong()) { driveBack(seg * 100) } / 100
-                            val dir = Math.toRadians(h2 + 180)
-                            val ox = px; val oy = py
-                            px += done * kotlin.math.cos(dir); py -= done * kotlin.math.sin(dir)
-                            trail += doubleArrayOf(ox, oy, px, py)
-                            moved += done
-                            if (done < seg - 0.15) {
-                                // bloccato: segno l'ostacolo appena dietro, così il prossimo percorso passa altrove
-                                for (r in listOf(0.2, 0.3)) walls += doubleArrayOf(px + r * kotlin.math.cos(dir), py - r * kotlin.math.sin(dir))
-                                failed += wp
-                                break
-                            }          // ostacolo o bordo: mi fermo qui e rifaccio il giro
+                        // seguendo un percorso tra gli ostacoli (anche oltre le porte), e rifà il giro solo lì.
+                        // Se una tratta si blocca NON rifaccio il giro nello stesso posto: segno l'ostacolo, mi libero
+                        // (avanti + retro verso lo spazio più libero) e ripianifico con la mappa che ho (max 3 tentativi).
+                        // Se mi fermo a metà strada in un posto da cui non vedrei niente di nuovo, proseguo senza giro.
+                        val sx = px; val sy = py
+                        var next: Pair<List<DoubleArray>, String>? = null
+                        var relocated = false      // sollevato e rimesso giù: la posizione la ritrova il prossimo giro (ICP)
+                        for (attempt in 1..3) {
+                            if (robot.isLifted) { putDownOrQuit(); relocated = true; break }
+                            val plan = next ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { planFrontier(scans, opens, trail, px, py, failed, walls = walls, mem = mem)
+                                ?: planFrontier(scans, opens, trail, px, py, failed, escape = 6, walls = walls, mem = mem) }   // incastrato tra i mobili: prova a uscire
+                            next = null
+                            if (plan == null) { houseDone = true; break }
+                            val (wps, info) = plan
+                            Trace.log("MAPPA esploro: $info, tappe ${wps.joinToString(" ") { "(${(it[0] * 100).toInt()},${(it[1] * 100).toInt()})" }}")
+                            log.appendLine("Fermata $n → $info")
+                            var blockedNow = false
+                            for (wp in wps) {
+                                val dx = wp[0] - px; val dy = wp[1] - py
+                                val seg = hypot(dx, dy)
+                                if (seg < 0.15) continue
+                                val b = Math.toDegrees(atan2(-dy, dx))
+                                if (blockedTries.any { hypot(it[0] - px, it[1] - py) < 0.25 && abs(norm(it[2] - b)) < 25 }) {
+                                    Trace.log("MAPPA tratta verso ${b.toInt()}° già fallita da qui: non la ripeto")
+                                    val dB = Math.toRadians(b)
+                                    walls += doubleArrayOf(px + 0.25 * kotlin.math.cos(dB), py - 0.25 * kotlin.math.sin(dB))
+                                    blockedNow = true; break
+                                }
+                                val turn = norm(b - 180 - (robot.heading - Math.toDegrees(pth)))
+                                say("Esploro: ${info}. Giro di ${turn.toInt()}° e indietro di ${(seg * 100).toInt()} cm…")
+                                if (abs(turn) > 3) {
+                                    val hT = robot.heading - Math.toDegrees(pth)
+                                    val t = turnFree(abs(turn), right = turn < 0, tol = 2.0)
+                                    if (t.fwdCm > 0) shift(-t.fwdCm / 100, hT)
+                                    if (robot.isLifted) { putDownOrQuit(); relocated = true; break }
+                                    if (!t.ok) { Trace.log("MAPPA non riesco a girare verso la tappa"); blockedTries += doubleArrayOf(px, py, b); blockedNow = true; break }
+                                }
+                                val h2 = robot.heading - Math.toDegrees(pth)
+                                val ox = px; val oy = py
+                                val seg2 = hypot(wp[0] - px, wp[1] - py)
+                                val done = kotlinx.coroutines.withTimeout(30_000L + (seg2 * 20_000).toLong()) { driveBack(seg2 * 100) } / 100
+                                val back = lastBack
+                                shift(done, h2)
+                                trail += doubleArrayOf(ox, oy, px, py)
+                                if (back == Back.LIFTED || robot.isLifted) { putDownOrQuit(); relocated = true; break }
+                                if (done < seg2 - 0.15) {
+                                    // bloccato: probabilmente un ostacolo che il laser nel giro non vede (gambe di sedie/tavolo).
+                                    // Segno una macchia larga quanto una sedia, così i prossimi percorsi passano altrove.
+                                    val dir = Math.toRadians(h2 + 180)
+                                    val r0 = if (back == Back.NEAR) (lastBackNearMm / 1000.0).coerceIn(0.15, 0.3) else 0.2
+                                    for (rr in doubleArrayOf(r0, r0 + 0.1, r0 + 0.2)) for (lat in doubleArrayOf(-0.12, 0.0, 0.12))
+                                        walls += doubleArrayOf(px + rr * kotlin.math.cos(dir) + lat * kotlin.math.sin(dir), py - rr * kotlin.math.sin(dir) + lat * kotlin.math.cos(dir))
+                                    blockedTries += doubleArrayOf(ox, oy, b)
+                                    log.appendLine("Fermata $n: bloccato dopo ${(done * 100).toInt()} cm, segno l'ostacolo e passo altrove")
+                                    blockedNow = true; break
+                                }
+                            }
+                            if (relocated) break
+                            if (blockedNow) {
+                                // la meta diventa "fallita" solo se mi blocco già lì vicino o alla quarta volta:
+                                // l'ostacolo lo ricordano i "walls", e la porta o la stanza dietro restano da esplorare
+                                val tgt = wps.last()
+                                val times = blockedTargets.count { hypot(it[0] - tgt[0], it[1] - tgt[1]) < 0.6 }
+                                if (times >= 3 || hypot(tgt[0] - px, tgt[1] - py) < 0.6) failed += tgt
+                                blockedTargets += tgt
+                            }
+                            if (attempt == 3) break
+                            if (hypot(px - sx, py - sy) >= 0.5) {
+                                // in un posto nuovo: rifaccio il giro qui, a meno che da qui non vedrei quasi niente di nuovo
+                                next = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { planFrontier(scans, opens, trail, px, py, failed, walls = walls, mem = mem) }
+                                if (next == null || lastHereGain >= 40) { next = null; break }
+                                Trace.log("MAPPA da qui vedrei solo $lastHereGain celle nuove: proseguo senza giro")
+                                continue
+                            }
+                            // bloccato vicino alla fermata: trappola. Senza rifare il giro mi stacco in avanti (da dove sono
+                            // venuto) e metto il retro verso la direzione più libera, escluse quelle già fallite; poi ripianifico
+                            Trace.log("MAPPA bloccato vicino alla fermata: ripianifico senza rifare il giro")
+                            val hF = robot.heading - Math.toDegrees(pth)
+                            val f = forward(15.0)
+                            shift(-f / 100, hF)
+                            if (robot.isLifted) { putDownOrQuit(); relocated = true; break }
+                            if (attempt < 2) continue          // prima prova: basta ripianificare con l'ostacolo segnato
+                            val obstacles = map + walls.map { floatArrayOf(it[0].toFloat(), it[1].toFloat()) }
+                            var bestB = Double.NaN; var bestFree = 0.0
+                            for (k in 0 until 24) {
+                                val bb = k * 15.0
+                                if (blockedTries.any { hypot(it[0] - px, it[1] - py) < 0.4 && abs(norm(it[2] - bb)) < 35 }) continue
+                                val fr = freeToward(obstacles, px, py, bb)
+                                if (fr > bestFree) { bestFree = fr; bestB = bb }
+                            }
+                            Trace.log("MAPPA trappola (tentativo $attempt): avanti ${f.toInt()} cm, più libero verso ${if (bestB.isNaN()) "—" else "${bestB.toInt()}° (${(bestFree * 100).toInt()} cm)"}")
+                            if (bestB.isNaN() || bestFree < 0.6) continue
+                            say("Sono incastrato: mi libero verso lo spazio più aperto…")
+                            val turnE = norm(bestB - 180 - (robot.heading - Math.toDegrees(pth)))
+                            if (abs(turnE) > 3) {
+                                val hT = robot.heading - Math.toDegrees(pth)
+                                val t = turnFree(abs(turnE), right = turnE < 0, tol = 3.0)
+                                if (t.fwdCm > 0) shift(-t.fwdCm / 100, hT)
+                                if (robot.isLifted) { putDownOrQuit(); relocated = true; break }
+                                if (!t.ok) continue
+                            }
+                            val h3 = robot.heading - Math.toDegrees(pth)
+                            val go = min(bestFree - 0.35, 0.5)
+                            val ex = px; val ey = py
+                            val d = kotlinx.coroutines.withTimeout(30_000L) { driveBack(go * 100) } / 100
+                            shift(d, h3)
+                            trail += doubleArrayOf(ex, ey, px, py)
+                            if (lastBack == Back.LIFTED || robot.isLifted) { putDownOrQuit(); relocated = true; break }
+                            if (d < go - 0.1) blockedTries += doubleArrayOf(ex, ey, bestB)
                         }
-                        if (moved < 0.2) {
-                            failed += wps.last()
-                            log.appendLine("Fermata $n: non sono riuscito ad andare di là, la prossima volta provo altrove")
+                        if (houseDone) { log.appendLine("Fine: $lastPlanWhy."); break }
+                        if (relocated || hypot(px - sx, py - sy) >= 0.2) stuckStations = 0
+                        else if (++stuckStations >= MAX_STUCK_STATIONS) {
+                            log.appendLine("Sono incastrato da $stuckStations fermate di fila: mi fermo e salvo la mappa.")
+                            Trace.log("MAPPA incastrato da $stuckStations fermate: finisco")
+                            break
                         }
                         continue
                     }
@@ -1332,6 +2009,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     if (abs(turn) > 3) { robot.turnDegrees(abs(turn), right = turn < 0); waitTurn() }
                     val h2 = robot.heading - Math.toDegrees(pth)
                     val done = kotlinx.coroutines.withTimeout(30_000L + (bestGo * 20_000).toLong()) { driveBack(bestGo * 100) } / 100
+                    if (lastBack == Back.LIFTED) putDownOrQuit()
                     val dir = Math.toRadians(h2 + 180)
                     if (done < 0.2) {
                         failed += doubleArrayOf(px + bestGo * kotlin.math.cos(Math.toRadians(bestB)), py - bestGo * kotlin.math.sin(Math.toRadians(bestB)))
@@ -1340,7 +2018,8 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     px += done * kotlin.math.cos(dir); py -= done * kotlin.math.sin(dir)
                 }
                 saveLaserMap(stations, map)
-                speak("Ho finito la mappa: ${stations.size} fermate.")
+                if (!singleRoom && houseDone) speak("Ho finito la mappa: ho visto tutto quello che riesco a raggiungere, in ${stations.size} fermate.")
+                else speak("Ho finito la mappa: ${stations.size} fermate.")
                 say("Mappa finita: ${stations.size} fermate, ${map.size} punti.\n$log\nRosso = pareti e mobili, linea = percorso. Ora tocca la mappa per segnare le porte e i nomi delle stanze.")
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
                 robot.stop(); if (map.isNotEmpty()) saveLaserMap(stations, map)

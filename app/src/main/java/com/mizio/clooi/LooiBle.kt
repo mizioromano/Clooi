@@ -471,8 +471,10 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
     @Volatile var rearFloorAt = 0L
     private val onFloor get() = floorMode || mappingFloor
     private var cliffBadSince = 0L
+    /** Pericolo per l'AVANTI: contano solo i sensori davanti (0, 1). Se a vedere "vuoto" sono solo quelli dietro
+     *  (retro sospeso su un gradino o su un mobile basso) andare avanti è proprio il modo di scendere. */
     private val cliffDanger: Boolean
-        get() = !cliffOk && (!onFloor || SystemClock.elapsedRealtime() - cliffBadSince > 400)
+        get() = (cliff[0] == 0 || cliff[1] == 0) && (!onFloor || SystemClock.elapsedRealtime() - cliffBadSince > 400)
     private val rearDanger: Boolean
         get() {
             if (cliff[2] != 0 && cliff[3] != 0) return false
@@ -481,6 +483,8 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
             if (mappingFloor && now - rearFloorAt < 300) return false
             return !onFloor || now - cliffBadSince > 400
         }
+    /** Per la mappa: la retromarcia adesso è fermata dai sensori di caduta dietro. */
+    val rearDangerNow get() = rearDanger
 
     private val frontBlocked: Boolean
         get() {
@@ -615,10 +619,14 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
     private val gravitySensor: Sensor? = sensors?.getDefaultSensor(Sensor.TYPE_GRAVITY)
     val hasGyro get() = gyroSensor != null && prefs.useGyro
     @Volatile private var yaw = 0.0              // gradi girati (attorno alla verticale)
-    private var up = floatArrayOf(0f, 0f, 9.81f) // direzione "su" in coordinate del telefono
+    @Volatile private var up = floatArrayOf(0f, 0f, 9.81f) // direzione "su" in coordinate del telefono
+    /** Copia della direzione "su" (sensore di gravità, valida col giroscopio acceso): confrontandola si vede se il robot si inclina. */
+    val gravityNow: FloatArray get() = up.copyOf()
     private var lastGyroNs = 0L
     private var gyroOn = false
     var lastTurnMeasured: Double? = null; private set
+    /** L'ultimo [turnDegrees] con stallMs > 0 si è fermato perché non girava (incastrato o sollevato). */
+    @Volatile var lastTurnStuck = false; private set
 
     private val gyroListener = object : SensorEventListener {
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
@@ -703,10 +711,15 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         sensors?.unregisterListener(gyroListener)
     }
 
-    /** Gira esattamente di [deg] gradi misurandoli col giroscopio; rallenta vicino all'obiettivo. */
-    fun turnDegrees(deg: Double, right: Boolean) {
+    /**
+     * Gira esattamente di [deg] gradi misurandoli col giroscopio; rallenta vicino all'obiettivo.
+     * [tolDeg] = errore accettato prima delle correzioni fini. [stallMs] > 0: se il giroscopio non vede girare per
+     * tanto tempo (anche dopo aver aumentato la potenza) si arrende subito invece di aspettare il timeout.
+     */
+    fun turnDegrees(deg: Double, right: Boolean, tolDeg: Double = 1.5, stallMs: Long = 0L) {
         if (!isReady) return
         stop()
+        lastTurnStuck = false
         val token = gestureToken
         val target = abs(deg) * prefs.gyroScale          // in unità del giroscopio
         val sign = if (right) -1 else 1
@@ -722,6 +735,8 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         var settleUntil = 0L
         var corrections = 0
         var stoppedAt = 0.0
+        var moveRef = 0.0          // progresso all'ultimo movimento vero (l'aumento di potenza non conta)
+        var lastMoveAt = startMs
         main.postDelayed(object : Runnable {
             override fun run() {
                 if (gestureToken != token || !isReady) { turning = false; gyroStop(); return }
@@ -731,9 +746,15 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
                 when (phase) {
                     0 -> {
                         val remaining = target - progress - prefs.turnOvershoot
-                        if (remaining <= 0 || now - startMs > timeoutMs) {
+                        if (progress - moveRef > 1.0) { moveRef = progress; lastMoveAt = now }
+                        val stalled = stallMs > 0 && (now - lastMoveAt > stallMs || lifted)
+                        if (remaining <= 0 || now - startMs > timeoutMs || stalled) {
                             speed = 0; turn = 0; motionDeadline = 0
                             stoppedAt = progress
+                            if (stalled) {
+                                lastTurnStuck = true
+                                Trace.log("GIRO bloccato dopo ${"%.1f".format(progress / prefs.gyroScale)}° (${if (lifted) "sollevato" else "fermo da $stallMs ms"})")
+                            }
                             phase = 1; settleUntil = now + 400
                         } else {
                             // se non avanza per 300 ms aumenta la potenza (si era inchiodato)
@@ -748,15 +769,15 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
                         }
                     }
                     1 -> if (now >= settleUntil) {
-                        if (corrections == 0) {
-                            // impara quanto "scivola" dopo lo stop
+                        if (corrections == 0 && !lastTurnStuck) {
+                            // impara quanto "scivola" dopo lo stop (non se era incastrato: lì non scivola)
                             val slide = (progress - stoppedAt).coerceIn(0.0, 40.0)
                             prefs.turnOvershoot = (prefs.turnOvershoot * 0.6f + slide.toFloat() * 0.4f)
                         }
                         val err = target - progress   // >0 manca ancora, <0 è andato oltre
-                        if (abs(err) <= 1.5 * prefs.gyroScale || corrections >= 5 || yawSign == 0) {
+                        if (abs(err) <= tolDeg * prefs.gyroScale || corrections >= 5 || yawSign == 0 || lastTurnStuck) {
                             lastTurnMeasured = progress / prefs.gyroScale
-                            Trace.log("GIRO chiesto=${(target / prefs.gyroScale).toInt()} fatto=${"%.1f".format(progress / prefs.gyroScale)} correzioni=$corrections")
+                            Trace.log("GIRO chiesto=${(target / prefs.gyroScale).toInt()} fatto=${"%.1f".format(progress / prefs.gyroScale)} correzioni=$corrections${if (lastTurnStuck) " BLOCCATO" else ""}")
                             turning = false
                             gyroStop()
                             return
@@ -913,7 +934,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         if (!cliffOk) { if (cliffBadSince == 0L) { cliffBadSince = now; Trace.log("SENSORI CADUTA ${c.joinToString("")} (in movimento=$moving)") } } else if (cliffBadSince != 0L) { Trace.log("SENSORI CADUTA ok dopo ${now - cliffBadSince} ms"); cliffBadSince = 0L }
         val allZero = c.all { it == 0 }
         if (allZero && !wasLifted) {
-            if (floorMode) {
+            if (onFloor) {
                 // a terra: "sollevato" solo se dura più di mezzo secondo (non per un gradino o il bordo del tappeto)
                 if (allZeroSince == 0L) {
                     allZeroSince = now
@@ -937,7 +958,7 @@ class LooiBle(private val ctx: Context, private val prefs: Prefs) {
         if (wasLifted && !allZero) {
             Trace.log("RIMESSO GIÙ ${c.joinToString("")}")
             onEvent?.invoke(LooiEvent.PutDown)
-        } else if (!allZero && !cliffOk && wasOk && moving && !floorMode) {
+        } else if (!allZero && !cliffOk && wasOk && moving && !onFloor) {
             if (speed > 0) speed = 0
             if (!exploring) onEvent?.invoke(LooiEvent.Edge)
         }
