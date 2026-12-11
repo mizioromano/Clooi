@@ -1161,7 +1161,10 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 if (tiltSince == 0L) tiltSince = now
                 else if (now - tiltSince > 250) { why = Back.TILT; whyText = "mi sto inclinando (${tilt.toInt()}°): ostacolo basso"; break }
             } else tiltSince = 0L
-            robot.move(-55, 0, 0.3, raw = true)
+            // più veloce (85 invece di 55, ~+50%) quando la strada è libera: rallento negli ultimi 25 cm e se il laser
+            // vede qualcosa entro 45 cm, così la frenata a 20 cm resta sicura e la posizione finale precisa
+            val left = cm - (odo0 - robot.odometerCm)
+            robot.move(if (left > 25 && (near == null || near > 450)) -85 else -55, 0, 0.3, raw = true)
             delay(100)
             if (abs(robot.odometerCm - lastOdo) > 0.5) { lastOdo = robot.odometerCm; lastAt = SystemClock.elapsedRealtime() }
             else if (SystemClock.elapsedRealtime() - lastAt > 1200) { why = Back.STALL; whyText = "ruote ferme (bordo o sensore di caduta)"; break }
