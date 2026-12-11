@@ -2398,7 +2398,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
     /**
      * Invia la prova sul ramo «prove» del repo Clooi (prove/AAAAMMGG-hhmmss/): registro.txt (come «Copia i risultati»),
      * laser_map.json e mappa.png (la mappa com'è sullo schermo). Serve il token GitHub nelle Impostazioni.
-     * Il ramo «prove» non fa partire la compilazione dell'APK (prove/** è escluso nel workflow).
+     * Il ramo «prove» non fa partire la compilazione dell'APK (la cartella prove è esclusa nel workflow).
      */
     private fun uploadProva(what: String) {
         val token = Prefs(this).githubToken
