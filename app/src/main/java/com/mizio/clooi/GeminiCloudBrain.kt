@@ -45,15 +45,15 @@ class GeminiCloudBrain(private val prefs: Prefs) {
     }
 
     /** Domanda libera su una foto; json = chiede risposta in JSON. */
-    suspend fun askImage(imgBase64: String, prompt: String, json: Boolean): String {
+    suspend fun askImage(imgBase64: String, prompt: String, json: Boolean, model: String? = null, maxTokens: Int = 800): String {
         val parts = JSONArray()
             .put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", imgBase64)))
             .put(JSONObject().put("text", prompt))
-        val cfg = JSONObject().put("temperature", 0.2).put("maxOutputTokens", 800)
+        val cfg = JSONObject().put("temperature", 0.2).put("maxOutputTokens", maxTokens)
         if (json) cfg.put("responseMimeType", "application/json")
         val req = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
             .put("generationConfig", cfg)
-        return call(req).trim()
+        return call(req, model).trim()
     }
 
     /** Più foto in una sola richiesta (ogni foto preceduta dalla sua etichetta). Risposta JSON. */
@@ -80,8 +80,8 @@ class GeminiCloudBrain(private val prefs: Prefs) {
     }
 
     /** Prova il modello scelto; se i server sono intasati riprova e poi passa a modelli di riserva. */
-    private suspend fun call(req: JSONObject): String {
-        val models = (listOf(prefs.geminiModel) + FALLBACK_MODELS).distinct()
+    private suspend fun call(req: JSONObject, first: String? = null): String {
+        val models = (listOfNotNull(first, prefs.geminiModel) + FALLBACK_MODELS).distinct()
         var last: Exception? = null
         for (m in models) {
             for (attempt in 0 until 2) {

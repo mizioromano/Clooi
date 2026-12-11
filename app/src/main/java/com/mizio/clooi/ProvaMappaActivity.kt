@@ -1423,7 +1423,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
     /** Una meta possibile per la fermata successiva (per farla scegliere all'IA). Coordinate in metri. */
     private class PlanOpt(val n: Int, val tx: Double, val ty: Double, val sx: Double, val sy: Double, val road: Double,
                           val newM2: Double, val width: Double, val door: Boolean, val hereZone: Boolean, val newZone: Boolean,
-                          val isGoal: Boolean, val cells: List<DoubleArray>)
+                          val isGoal: Boolean, val cells: List<DoubleArray>, val behind: Double = 0.0)
     private class GridSnap(val x0: Double, val y0: Double, val w: Int, val h: Int, val s: ByteArray)
     private var lastOptions: List<PlanOpt> = emptyList()
     private var lastGrid: GridSnap? = null
@@ -1881,7 +1881,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     opts += PlanOpt(opts.size + 1, cd.tx, cd.ty, g.cx(bc % g.w), g.cy(bc / g.w), dist[bc] * 0.1, bg / 100.0, cl.size * 0.1,
                         door, ci >= 0 && zr >= 0 && zones[ci] == zr, ci >= 0 && zones[ci] >= 0 && zones[ci] !in visitedZones,
                         goal != null && hypot(cd.tx - goal[0], cd.ty - goal[1]) < 1.0,
-                        cl.map { k -> doubleArrayOf(g.cx(k % g.w), g.cy(k / g.w)) })
+                        cl.map { k -> doubleArrayOf(g.cx(k % g.w), g.cy(k / g.w)) }, holeCache.getOrPut(ci) { holeBehind(cl) } / 100.0)
                     if (firstTarget < 0) { firstTarget = bc; firstCd = cd; firstGain = bg }
                     if (prefer != null && pick == null && hypot(cd.tx - prefer[0], cd.ty - prefer[1]) < 0.3) {
                         target = bc; bestSize = cl.size; bestGain = bg; pick = cd; why = "scelta dell'IA"
@@ -1985,32 +1985,53 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
      * percorso fatto e le fermate, e chiedo a Gemini (chiave gratuita; Claude di riserva) quale prendere e perché.
      * Restituisce il numero della meta e il motivo, oppure null (niente rete/chiave, risposta strana): decide l'algoritmo.
      */
-    private suspend fun aiPick(opts: List<PlanOpt>, grid: GridSnap, stations: List<DoubleArray>, closed: List<DoubleArray>,
-                               trail: List<DoubleArray>, px: Double, py: Double, history: List<String>): Pair<Int, String>? {
+    private suspend fun aiPick(all: List<PlanOpt>, grid: GridSnap, stations: List<DoubleArray>, closed: List<DoubleArray>,
+                               trail: List<DoubleArray>, px: Double, py: Double, history: List<String>,
+                               goalBlocks: List<DoubleArray>, failed: List<DoubleArray>): Pair<Int, String>? {
         val prefs = Prefs(this)
         if (prefs.geminiKey.isBlank() && prefs.claudeKey.isBlank()) return null
-        val img = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { drawPlanImage(opts, grid, stations, closed, trail, px, py) }
-        val list = opts.joinToString("\n") { o ->
-            "${o.n}: ${"%.1f".format(Locale.ITALIAN, o.road)} m di strada, vedrei ${"%.1f".format(Locale.ITALIAN, o.newM2)} m² nuovi, " +
-                "varco largo ${(o.width * 100).toInt()} cm" +
-                (if (o.door) ", sembra una PORTA" else "") + (if (o.newZone) " verso una zona dove non sono mai stato" else "") +
-                (if (o.hereZone) ", nella stanza dove sono adesso" else "") + (if (o.isGoal) ", è la meta che stavo già raggiungendo" else "")
+        fun blocks(o: PlanOpt) = goalBlocks.count { hypot(it[0] - o.tx, it[1] - o.ty) < 1.0 }
+        // niente salti lontani: se ci sono mete a meno di 4 m di strada in più della più vicina, quelle lontane non le propongo
+        // (prova 0.82: bloccato davanti a una porta, Gemini ha scelto una meta a 10 m nel soggiorno invece delle porte vicine)
+        val nearest = all.minOf { it.road }
+        val opts = all.filter { it.road <= nearest + 4.0 }.let { if (it.size >= 2) it else all }
+        if (opts.size < 2) return null
+        fun dir(o: PlanOpt): String {
+            val dx = o.tx - px; val dy = o.ty - py
+            val v = if (dy < -0.3 * abs(dx)) "in alto" else if (dy > 0.3 * abs(dx)) "in basso" else ""
+            val h = if (dx > 0.3 * abs(dy)) "a destra" else if (dx < -0.3 * abs(dy)) "a sinistra" else ""
+            return listOf(v, h).filter { it.isNotEmpty() }.joinToString(" ")
         }
-        val prompt = """Sei il cervello di un piccolo robot che esplora da solo una casa per farne la mappa (deve entrare in TUTTE le stanze).
-Nell'immagine, vista dall'alto (1 quadretto della griglia = 50 cm): bianco = libero, nero = muri e mobili visti dal laser, grigio = mai visto.
-Linea blu = strada già fatta, pallini blu = fermate fatte, pallini rossi = fermate in stanze già finite, cerchio verde = il robot adesso.
-Le zone arancioni numerate sono i bordi tra spazio visto e mai visto dove posso andare (il numero è dove mi fermerei).
+        val img = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { drawPlanImage(opts, grid, stations, closed, trail, px, py, failed) }
+        val list = opts.joinToString("\n") { o ->
+            val b = blocks(o)
+            "${o.n}: ${dir(o)}, ${"%.1f".format(Locale.ITALIAN, o.road)} m di strada; dietro c'è " +
+                (if (o.behind >= 3.9) "MOLTO spazio mai visto (oltre 4 m², probabilmente una stanza)" else "${"%.1f".format(Locale.ITALIAN, o.behind)} m² mai visti" + if (o.behind < 1.0) " (forse solo un angolo)" else "") +
+                "; varco largo ${(o.width * 100).toInt()} cm" +
+                (if (o.door) "; sembra una PORTA" else "") + (if (o.newZone) " verso una zona dove non sono mai stato" else "") +
+                (if (o.hereZone) "; è nella stanza dove sono adesso" else "") + (if (o.isGoal) "; è la meta che stavo già raggiungendo" else "") +
+                (if (b > 0) "; ATTENZIONE: andandoci mi sono già bloccato $b volte (forse un gradino o un mobile basso)" else "")
+        }
+        Trace.log("MAPPA IA mete:\n$list")
+        val prompt = """Sei il cervello di un piccolo robot alto 13 cm che esplora da solo una casa per farne la mappa: deve entrare in TUTTE le stanze.
+Guarda bene l'immagine, vista dall'alto (1 quadretto della griglia = 50 cm): bianco = libero, nero = muri e mobili visti dal laser, grigio = mai visto.
+Linea blu = strada già fatta, pallini blu = fermate fatte, pallini rossi = fermate in stanze già finite, cerchio verde = il robot adesso,
+X rosse = posti dove mi sono bloccato. Le zone arancioni numerate sono i bordi tra spazio visto e mai visto (il numero è dove mi fermerei).
 Mete possibili:
 $list
 Scelte precedenti (dalla più vecchia):
 ${history.takeLast(6).joinToString("\n").ifBlank { "nessuna" }}
-Scegli la meta migliore per finire la mappa di tutta la casa con meno strada possibile: finisci la stanza dove sono se resta una parte grande da vedere,
-poi entra nelle porte verso stanze nuove (le porte sono larghe circa 70–90 cm), non tornare nelle stanze finite, non fare avanti e indietro,
-e non cambiare la meta che stavo raggiungendo se non c'è un buon motivo.
-Rispondi solo con JSON: {"scelta": numero, "perche": "frase breve in italiano"}"""
-        val raw = kotlinx.coroutines.withTimeoutOrNull(30_000) {
+Ragiona sulla forma della casa nell'immagine: dove sono le porte e quali stanze non ho ancora visitato. Regole:
+- una porta con dietro tanto spazio mai visto (una stanza nuova) vale più di un angolo della stanza dove sono;
+- se una meta mi ha già bloccato 2 volte, scegline un'altra (c'è probabilmente un gradino);
+- non tornare nelle stanze finite e non fare avanti e indietro; tra porte equivalenti scegli la più vicina;
+- non cambiare la meta che stavo raggiungendo se non c'è un buon motivo.
+Rispondi solo con JSON: {"scelta": numero, "perche": "frase breve in italiano che dice quale stanza o porta e perché"}"""
+        val raw = kotlinx.coroutines.withTimeoutOrNull(45_000) {
             try {
-                if (prefs.geminiKey.isNotBlank()) try { GeminiCloudBrain(prefs).askImage(img, prompt, json = true) } catch (e: Exception) {
+                if (prefs.geminiKey.isNotBlank()) try {
+                    GeminiCloudBrain(prefs).askImage(img, prompt, json = true, model = "gemini-flash-latest", maxTokens = 4000)
+                } catch (e: Exception) {
                     Trace.log("MAPPA IA: Gemini non risponde (${e.message}), provo Claude")
                     if (prefs.claudeKey.isNotBlank()) ClaudeBrain(prefs).askImage(img, prompt) else null
                 } else ClaudeBrain(prefs).askImage(img, prompt)
@@ -2025,7 +2046,7 @@ Rispondi solo con JSON: {"scelta": numero, "perche": "frase breve in italiano"}"
 
     /** Immagine (JPEG base64) della mappa per l'IA: griglia del pianificatore, strada, fermate, robot, mete numerate. */
     private fun drawPlanImage(opts: List<PlanOpt>, g: GridSnap, stations: List<DoubleArray>, closed: List<DoubleArray>,
-                              trail: List<DoubleArray>, px: Double, py: Double): String {
+                              trail: List<DoubleArray>, px: Double, py: Double, failed: List<DoubleArray>): String {
         val k = max(2f, min(10f, 900f / max(g.w, g.h)))
         val bmp = android.graphics.Bitmap.createBitmap((g.w * k).toInt(), (g.h * k).toInt(), android.graphics.Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
@@ -2055,6 +2076,8 @@ Rispondi solo con JSON: {"scelta": numero, "perche": "frase breve in italiano"}"
             pt.color = Color.rgb(255, 140, 0); c.drawCircle(sx(o.sx), sy(o.sy), tp.textSize * 0.75f, pt)
             c.drawText("${o.n}", sx(o.sx), sy(o.sy) + tp.textSize * 0.35f, tp)
         }
+        pt.color = Color.rgb(230, 0, 0); pt.strokeWidth = max(2f, k * 0.5f)
+        for (f in failed) { val x = sx(f[0]); val y = sy(f[1]); val r = k * 1.5f; c.drawLine(x - r, y - r, x + r, y + r, pt); c.drawLine(x - r, y + r, x + r, y - r, pt) }
         pt.color = Color.rgb(0, 200, 0); c.drawCircle(sx(px), sy(py), k * 1.6f, pt)
         val out = java.io.ByteArrayOutputStream()
         bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
@@ -2267,12 +2290,13 @@ Rispondi solo con JSON: {"scelta": numero, "perche": "frase breve in italiano"}"
                             if (next == null && plan != null && opts.size >= 2 && grid != null) {
                                 say("Penso a dove andare…")
                                 val t0 = System.currentTimeMillis()
-                                val ai = aiPick(opts, grid, stations.map { doubleArrayOf(it[0], it[1]) }, mem.closed, trail, px, py, aiHistory)
+                                val ai = aiPick(opts, grid, stations.map { doubleArrayOf(it[0], it[1]) }, mem.closed, trail, px, py, aiHistory,
+                                    goalBlocks, (failed + blockedTargets.filter { t -> blockedTargets.count { hypot(it[0] - t[0], it[1] - t[1]) < 0.6 } >= 2 }).distinctBy { "${(it[0] * 5).toInt()},${(it[1] * 5).toInt()}" })
                                 if (ai == null) Trace.log("MAPPA IA: nessuna risposta, decide l'algoritmo (meta 1)")
                                 else {
                                     val o = opts.first { it.n == ai.first }
                                     Trace.log("MAPPA IA (${System.currentTimeMillis() - t0} ms): meta ${ai.first} di ${opts.size} a (${(o.tx * 100).toInt()},${(o.ty * 100).toInt()}): ${ai.second}")
-                                    aiHistory += "fermata $n: scelta meta a ${"%.1f".format(Locale.ITALIAN, o.road)} m" + (if (o.door) " (porta)" else "") + " — ${ai.second}"
+                                    aiHistory += "fermata $n, da (${(px * 100).toInt()},${(py * 100).toInt()}) cm: scelta meta a ${"%.1f".format(Locale.ITALIAN, o.road)} m" + (if (o.door) " (porta)" else "") + " — ${ai.second}"
                                     if (ai.first != 1) {
                                         val pref = doubleArrayOf(o.tx, o.ty)
                                         val p2 = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { planFrontier(scans, opens, trail, px, py, failed, walls = walls, mem = mem, doors = knownDoors, prefer = pref)
