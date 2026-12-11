@@ -2217,7 +2217,8 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                             // bloccato a meno di 90 cm dalla meta (di solito la soglia di una porta stretta): faccio il giro
                             // proprio qui. Visto da vicino il varco è preciso al centimetro e il giro ripulisce la mappa
                             // sbavata; senza giro ripianificava sulla stessa mappa sbagliata e andava altrove.
-                            if (blockedNow && hypot(px - sx, py - sy) >= 0.3 && hypot(wps.last()[0] - px, wps.last()[1] - py) < 0.9) {
+                            if (blockedNow && hypot(px - sx, py - sy) >= 0.3 && hypot(wps.last()[0] - px, wps.last()[1] - py) < 0.9 &&
+                                stations.none { hypot(it[0] - px, it[1] - py) < 0.6 }) {   // ma non dove ho già fatto un giro (prova 11/12: 4 giri nello stesso punto)
                                 Trace.log("MAPPA bloccato vicino alla meta: rifaccio il giro qui"); break
                             }
                             if (hypot(px - sx, py - sy) >= 0.5) {
