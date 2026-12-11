@@ -70,7 +70,7 @@ import kotlin.math.tan
 @android.annotation.SuppressLint("MissingPermission")
 @Suppress("DEPRECATION")
 class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
-    companion object { const val MAX_RANGE = 2100; const val MAX_STATIONS = 25; const val ROOM_STOPS = 2; const val SPACING = 1.1 }
+    companion object { const val STEPS = 24; const val MAX_RANGE = 2100; const val MAX_STATIONS = 25; const val ROOM_STOPS = 2; const val SPACING = 1.1 }
 
     private lateinit var robot: LooiBle
     private lateinit var info: TextView
@@ -768,12 +768,13 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
 
     private suspend fun scan360(label: String): Pair<List<FloatArray>, Double> {
         val scans = ArrayList<Pair<Double, IntArray>>()
-        for (i in 0..12) {
-            say("$label: ${i * 30}° di 360…")
+        // 24 passi da 15° (= due giri da 30° sfasati): punti ogni ~3° invece di ~6°, muri più fitti e allineamento migliore
+        for (i in 0..STEPS) {
+            say("$label: ${i * 360 / STEPS}° di 360…")
             val g = medianGrid() ?: throw IllegalStateException("il laser non risponde")
             scans += robot.heading to g
             Trace.log("PANO h=${"%.1f".format(robot.heading)} " + g.joinToString(","))
-            if (i < 12) { robot.turnDegrees(30.0, right = false); waitTurn() }
+            if (i < STEPS) { robot.turnDegrees(360.0 / STEPS, right = false); waitTurn() }
         }
         val pts = ArrayList<FloatArray>()
         val open = ArrayList<FloatArray>()
@@ -1220,7 +1221,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 for (n in 1..MAX_STATIONS) {
                     Trace.log("MAPPA inizio fermata $n")
                     unstick()
-                    val (local, mm) = kotlinx.coroutines.withTimeout(150_000) { scan360("Fermata $n") }
+                    val (local, mm) = kotlinx.coroutines.withTimeout(240_000) { scan360("Fermata $n") }
                     var err = 0.0
                     if (map.isNotEmpty()) {
                         val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { icp(map, local, doubleArrayOf(px, py, pth)) }
