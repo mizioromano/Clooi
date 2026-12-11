@@ -405,6 +405,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             if (grid != null) {
                 laser = grid
                 if (floorBehind(grid)) robot.rearFloorAt = SystemClock.elapsedRealtime()
+                if (robot.moving) learnJunk(grid)
                 synchronized(recent) { recent.addLast(grid); while (recent.size > 8) recent.removeFirst() }
                 laserZones = grid.count { it > 0 }
                 laserCount++; laserTotal++
@@ -441,6 +442,38 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             n++
         }
         return if (n == 0) null else out
+    }
+
+    /*
+     * Valori "fantasma" del laser: quando una zona non vede niente, invece di 0 dà quasi sempre lo stesso numero
+     * (2373, 2489, 2359… diverso per zona). Sembrano muri a ~2,4 m tutto intorno e chiudono la mappa. Si riconoscono
+     * perché, mentre il robot gira, una zona vera cambia distanza, una fantasma resta uguale: per ogni zona conto i
+     * valori (a passi di 10 mm, tra 1,8 e 4 m) letti in movimento; un valore che torna troppo spesso è fantasma.
+     */
+    private val junkHist = Array(64) { IntArray(220) }
+    @Volatile private var junkFrames = 0
+    private fun learnJunk(g: IntArray) {
+        synchronized(junkHist) {
+            junkFrames++
+            for (i in 0 until 64) { val b = (g[i] - 1800) / 10; if (b in 0 until 220) junkHist[i][b]++ }
+        }
+    }
+    private fun isJunk(zone: Int, mm: Int): Boolean {
+        if (mm < 1800 || mm >= 4000 || junkFrames < 200) return false
+        val b = (mm - 1800) / 10
+        synchronized(junkHist) {
+            var c = 0
+            for (k in b - 3..b + 3) if (k in 0 until 220) c += junkHist[zone][k]
+            return c > junkFrames * 0.12
+        }
+    }
+    private fun junkSummary(): String = synchronized(junkHist) {
+        (0 until 8).joinToString(" ") { row ->
+            listOf(4, 5).joinToString("/") { col ->
+                val h = junkHist[row * 8 + col]; val b = h.indices.maxByOrNull { h[it] } ?: 0
+                if (h[b] > junkFrames * 0.05) "${1800 + b * 10}" else "-"
+            }
+        }
     }
 
     private fun centreMm(g: IntArray): Int? {
@@ -691,7 +724,8 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
 
     /** Le 8 distanze orizzontali (mm) di una griglia, con il loro angolo rispetto al centro (gradi, antiorario). */
     private fun horizontal(g: IntArray): List<Pair<Double, Int>> = (0 until 8).map { k ->
-        val a = g[k * 8 + 4]; val b = g[k * 8 + 5]
+        val a = g[k * 8 + 4].let { if (isJunk(k * 8 + 4, it)) 0 else it }
+        val b = g[k * 8 + 5].let { if (isJunk(k * 8 + 5, it)) 0 else it }
         val d = when { a > 0 && b > 0 -> min(a, b); a > 0 -> a; else -> b }
         -((k + 0.5) / 8 - 0.5) * 45.0 to d
     }
@@ -761,6 +795,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             pts += floatArrayOf((r * kotlin.math.cos(a)).toFloat(), (-r * kotlin.math.sin(a)).toFloat())
         }
         lastOpen = open
+        Trace.log("LASER fantasmi (righe 0–7, colonne 4/5): ${junkSummary()} su $junkFrames immagini in movimento")
         return pts to mismatch(scans)
     }
 
