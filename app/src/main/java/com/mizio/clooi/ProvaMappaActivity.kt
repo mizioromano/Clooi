@@ -43,6 +43,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.EnumSet
+import java.util.Locale
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
@@ -1419,11 +1420,20 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
      */
     private fun doorKey(d: DoubleArray) = "${(d[0] * 10).toInt()},${(d[1] * 10).toInt()}"
 
+    /** Una meta possibile per la fermata successiva (per farla scegliere all'IA). Coordinate in metri. */
+    private class PlanOpt(val n: Int, val tx: Double, val ty: Double, val sx: Double, val sy: Double, val road: Double,
+                          val newM2: Double, val width: Double, val door: Boolean, val hereZone: Boolean, val newZone: Boolean,
+                          val isGoal: Boolean, val cells: List<DoubleArray>)
+    private class GridSnap(val x0: Double, val y0: Double, val w: Int, val h: Int, val s: ByteArray)
+    private var lastOptions: List<PlanOpt> = emptyList()
+    private var lastGrid: GridSnap? = null
+
     private class ExploreMem {
         var goal: DoubleArray? = null
         val doorTries = HashMap<String, Int>()
         val probes = ArrayList<DoubleArray>()
         val closed = ArrayList<DoubleArray>()
+        var tinyUsed = 0
     }
 
     /**
@@ -1440,7 +1450,8 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private fun planFrontier(scans: List<Pair<DoubleArray, List<FloatArray>>>, opens: List<List<FloatArray>>, trail: List<DoubleArray>,
                              px: Double, py: Double, failed: List<DoubleArray>, escape: Int = 3,
                              walls: List<DoubleArray> = emptyList(), mem: ExploreMem? = null,
-                             doors: List<DoubleArray> = emptyList(), need: Double = 0.15): Pair<List<DoubleArray>, String>? {
+                             doors: List<DoubleArray> = emptyList(), need: Double = 0.15, prefer: DoubleArray? = null, tiny: Boolean = false): Pair<List<DoubleArray>, String>? {
+        lastOptions = emptyList()
         // nessuna meta con il margine normale (15 cm dagli ostacoli): riprovo con 10 cm. Le porte viste di sbieco o
         // con lo stipite e la porta aperta accanto sulla mappa sembrano strette (i punti di fermate diverse si sbavano
         // di qualche cm), ma il robot è largo 12 cm e ci passa; in retromarcia il laser lo ferma se è davvero chiuso.
@@ -1449,7 +1460,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         // e un posto fallito una volta sola (bloccato sulla soglia, col percorso tirato rasente lo stipite) si riprova una
         // seconda volta; dalla seconda resta fallito, quindi non riprova all'infinito.
         fun narrower(): Pair<List<DoubleArray>, String>? = if (need < 0.12) null else
-            planFrontier(scans, opens, trail, px, py, failed.filter { f -> failed.count { hypot(it[0] - f[0], it[1] - f[1]) < 0.3 } >= 2 }, escape, walls.filter { it.size > 2 }, mem, doors, 0.10)?.let { it.first to "passaggio stretto: " + it.second }
+            planFrontier(scans, opens, trail, px, py, failed.filter { f -> failed.count { hypot(it[0] - f[0], it[1] - f[1]) < 0.3 } >= 2 }, escape, walls.filter { it.size > 2 }, mem, doors, 0.10, prefer, tiny)?.let { it.first to "passaggio stretto: " + it.second }
         // porte segnate a mano sulla mappa: i punti entro 45 cm (stipiti, gambe di mobili accanto, punti "sbavati")
         // non contano come ostacolo, così il varco resta aperto e la stanza dietro diventa una meta
         fun atDoor(x: Double, y: Double) = doors.any { hypot(it[0] - x, it[1] - y) < 0.45 }
@@ -1631,7 +1642,10 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             nClusters++
             // meno di 50 cm: ombre dietro piccoli mobili. Ma una porta stretta vista di sbieco dà anche solo 2–4 celle:
             // la tengo se dietro c'è tanto spazio mai visto
-            if (cluster.size < 5 && (cluster.size < 2 || unknownBehind(cluster) < 40)) continue
+            // Ultima risorsa ([tiny], quando non resta nient'altro): conta anche una cella sola, se dietro c'è tantissimo
+            // spazio mai visto (l'imbocco di un corridoio stretto visto da lontano). Prima la casa risultava "finita" col
+            // corridoio verso il disimpegno ancora da fare.
+            if (cluster.size < 5 && (if (cluster.size < 2) !tiny || unknownBehind(cluster) < 60 || holeBehind(cluster) < 200 else unknownBehind(cluster) < 40)) continue
             // un arco di frontiera che parte vicino al robot e prosegue lontano: conta solo la parte lontana
             // (prima l'arco intero veniva scartato come "troppo vicino" e una stanza restava a metà)
             val far = cluster.filter { dist[it] * 0.1 >= 0.8 }
@@ -1647,6 +1661,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             if (holeBehind(cluster) < 30) { nShadow++; continue }
             cands += Cand(cluster, near, d, tx, ty)
         }
+        lastGrid = GridSnap(g.x0, g.y0, g.w, g.h, g.s.copyOf())
         // --- PORTE SEGNATE A MANO: hanno la precedenza. Se c'è una porta dove non ho ancora fatto una fermata,
         // vado al punto raggiungibile più vicino alla porta e da lì dritto dentro la porta e 70 cm oltre: la mappa
         // davanti alle porte è spesso "sporca" (stipiti, mobili accanto), la retromarcia si ferma comunque col laser
@@ -1682,7 +1697,9 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     nFailed > 0 -> "restano $nFailed zone dove mi sono bloccato (ostacoli), le altre sono già viste"
                     else -> "restano solo angoli già visti o troppo piccoli ($nShadow ombre dietro i mobili)"
                 }
-                return narrower()
+                // (al massimo 2 volte per mappa: a fine casa restano sempre fessure da una cella e non finiva mai)
+                return narrower() ?: (if (tiny || mem == null || mem.tinyUsed >= 2) null else planFrontier(scans, opens, trail, px, py, failed, escape, walls, mem, doors, need, prefer, true)
+                    ?.let { mem.tinyUsed++; it.first to "imbocco stretto con tanto spazio dietro: " + it.second })
             }
             // --- zone: lo spazio raggiungibile diviso dai passaggi stretti (porte, corridoi, fessure tra mobile e muro) ---
             // passaggio = cella con ostacoli vicini da due lati opposti (larghezza fino a 1,1 m)
@@ -1794,7 +1811,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 why = "zona finita, vado alla frontiera nuova più vicina"
             }
             // una volta scelta una meta ci si va fino in fondo (anche se la strada è più lunga di 3 m e serve una fermata in mezzo)
-            val goal = mem?.goal
+            val goal = prefer ?: mem?.goal
             if (goal != null) { val keep = pool.filter { hypot(it.tx - goal[0], it.ty - goal[1]) < 1.0 }; if (keep.isNotEmpty()) pool = keep }
             // spazio mai visto che il laser vedrebbe da una cella: 60 raggi fino a 1,9 m, fermi al primo ostacolo
             // (e ai buchi tra i punti di un muro: quello che c'è di là non conta)
@@ -1837,7 +1854,10 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             for (i in rest.filter { it !in keepGoal && !isDoor(it) }.sortedBy { cands[it].d }) ordered += cands[i]
             val reach = (0 until g.w * g.h).filter { dist[it] >= 3 && (!bpath[it] || passable[it]) }
             var pick: Cand? = null
+            // tutte le mete possibili (al massimo 8, nell'ordine dell'algoritmo): la scelta finale può farla l'IA ([prefer])
+            val opts = ArrayList<PlanOpt>(); var firstTarget = -1; var firstCd: Cand? = null; var firstGain = 0
             for (cd in ordered) {
+                if (opts.size >= 8) break
                 val cl = cd.cells; val near = cd.near
                 val fx = DoubleArray(cl.size) { g.cx(cl[it] % g.w) }; val fy = DoubleArray(cl.size) { g.cy(cl[it] / g.w) }
                 var bv = -1.0; var bc = -1; var bg = 0
@@ -1856,8 +1876,20 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 // dentro una stanza già iniziata serve vedere almeno 1,2 m² nuovi (niente fermate per un angolino);
                 // per entrare in una porta verso una stanza nuova basta 0,6 m²
                 val base = if (ci >= 0 && isDoor(ci)) 60 else 120
-                if (bc >= 0 && bg >= base + 8 * max(0.0, dist[bc] * 0.1 - 2.0)) { target = bc; bestSize = cl.size; bestGain = bg; pick = cd; break }
+                if (bc >= 0 && bg >= base + 8 * max(0.0, dist[bc] * 0.1 - 2.0)) {
+                    val door = ci >= 0 && isDoor(ci)
+                    opts += PlanOpt(opts.size + 1, cd.tx, cd.ty, g.cx(bc % g.w), g.cy(bc / g.w), dist[bc] * 0.1, bg / 100.0, cl.size * 0.1,
+                        door, ci >= 0 && zr >= 0 && zones[ci] == zr, ci >= 0 && zones[ci] >= 0 && zones[ci] !in visitedZones,
+                        goal != null && hypot(cd.tx - goal[0], cd.ty - goal[1]) < 1.0,
+                        cl.map { k -> doubleArrayOf(g.cx(k % g.w), g.cy(k / g.w)) })
+                    if (firstTarget < 0) { firstTarget = bc; firstCd = cd; firstGain = bg }
+                    if (prefer != null && pick == null && hypot(cd.tx - prefer[0], cd.ty - prefer[1]) < 0.3) {
+                        target = bc; bestSize = cl.size; bestGain = bg; pick = cd; why = "scelta dell'IA"
+                    }
+                }
             }
+            lastOptions = opts
+            if (pick == null && firstCd != null) { target = firstTarget; bestSize = firstCd.cells.size; bestGain = firstGain; pick = firstCd }
             // Nessun varco "utile" secondo la mappa, ma dietro uno c'è tanto spazio mai visto (≥ 2 m²): la mappa lì è
             // probabilmente sporca (punti sbavati, teli, stipiti). Vado a VEDERE DA VICINO: mi fermo sul bordo del varco
             // e rifaccio il giro; una sola prova per posto.
@@ -1879,7 +1911,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 lastPlanWhy = "restano ${cands.size} angoli, ma da lì non vedrei niente di utile (zone chiuse: ${closedZones.size})"
                 return narrower()
             }
-            if (bestGain > 0 && (pick !in pool || here.isEmpty())) {
+            if (bestGain > 0 && why != "scelta dell'IA" && (pick !in pool || here.isEmpty())) {
                 val pi = cands.indexOf(pick)
                 why = if (pi >= 0 && isDoor(pi)) "zona finita, entro nella porta successiva (senso orario)" else "zona finita, vado alla frontiera nuova più vicina"
             }
@@ -1945,6 +1977,88 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         /** true se ha visto ostacoli in mezzo (letto, tavolo, sedie): allora può fare più fermate per girarci intorno. */
         var obstacles = false
         val limit get() = if (obstacles) ROOM_STOPS + 2 else ROOM_STOPS
+    }
+
+    /**
+     * L'IA sceglie dove andare (la persona: "le scelte di porte e percorsi le deve fare l'IA, non un semplice algoritmo").
+     * L'algoritmo trova le mete possibili e sa arrivarci in sicurezza; qui disegno la mappa con le mete numerate, il
+     * percorso fatto e le fermate, e chiedo a Gemini (chiave gratuita; Claude di riserva) quale prendere e perché.
+     * Restituisce il numero della meta e il motivo, oppure null (niente rete/chiave, risposta strana): decide l'algoritmo.
+     */
+    private suspend fun aiPick(opts: List<PlanOpt>, grid: GridSnap, stations: List<DoubleArray>, closed: List<DoubleArray>,
+                               trail: List<DoubleArray>, px: Double, py: Double, history: List<String>): Pair<Int, String>? {
+        val prefs = Prefs(this)
+        if (prefs.geminiKey.isBlank() && prefs.claudeKey.isBlank()) return null
+        val img = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { drawPlanImage(opts, grid, stations, closed, trail, px, py) }
+        val list = opts.joinToString("\n") { o ->
+            "${o.n}: ${"%.1f".format(Locale.ITALIAN, o.road)} m di strada, vedrei ${"%.1f".format(Locale.ITALIAN, o.newM2)} m² nuovi, " +
+                "varco largo ${(o.width * 100).toInt()} cm" +
+                (if (o.door) ", sembra una PORTA" else "") + (if (o.newZone) " verso una zona dove non sono mai stato" else "") +
+                (if (o.hereZone) ", nella stanza dove sono adesso" else "") + (if (o.isGoal) ", è la meta che stavo già raggiungendo" else "")
+        }
+        val prompt = """Sei il cervello di un piccolo robot che esplora da solo una casa per farne la mappa (deve entrare in TUTTE le stanze).
+Nell'immagine, vista dall'alto (1 quadretto della griglia = 50 cm): bianco = libero, nero = muri e mobili visti dal laser, grigio = mai visto.
+Linea blu = strada già fatta, pallini blu = fermate fatte, pallini rossi = fermate in stanze già finite, cerchio verde = il robot adesso.
+Le zone arancioni numerate sono i bordi tra spazio visto e mai visto dove posso andare (il numero è dove mi fermerei).
+Mete possibili:
+$list
+Scelte precedenti (dalla più vecchia):
+${history.takeLast(6).joinToString("\n").ifBlank { "nessuna" }}
+Scegli la meta migliore per finire la mappa di tutta la casa con meno strada possibile: finisci la stanza dove sono se resta una parte grande da vedere,
+poi entra nelle porte verso stanze nuove (le porte sono larghe circa 70–90 cm), non tornare nelle stanze finite, non fare avanti e indietro,
+e non cambiare la meta che stavo raggiungendo se non c'è un buon motivo.
+Rispondi solo con JSON: {"scelta": numero, "perche": "frase breve in italiano"}"""
+        val raw = kotlinx.coroutines.withTimeoutOrNull(30_000) {
+            try {
+                if (prefs.geminiKey.isNotBlank()) try { GeminiCloudBrain(prefs).askImage(img, prompt, json = true) } catch (e: Exception) {
+                    Trace.log("MAPPA IA: Gemini non risponde (${e.message}), provo Claude")
+                    if (prefs.claudeKey.isNotBlank()) ClaudeBrain(prefs).askImage(img, prompt) else null
+                } else ClaudeBrain(prefs).askImage(img, prompt)
+            } catch (e: Exception) { Trace.log("MAPPA IA: errore ${e.message}"); null }
+        } ?: return null
+        return try {
+            val j = org.json.JSONObject(raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1))
+            val n = j.getInt("scelta")
+            if (opts.none { it.n == n }) null else n to j.optString("perche").take(160)
+        } catch (e: Exception) { Trace.log("MAPPA IA: risposta non valida: ${raw.take(200)}"); null }
+    }
+
+    /** Immagine (JPEG base64) della mappa per l'IA: griglia del pianificatore, strada, fermate, robot, mete numerate. */
+    private fun drawPlanImage(opts: List<PlanOpt>, g: GridSnap, stations: List<DoubleArray>, closed: List<DoubleArray>,
+                              trail: List<DoubleArray>, px: Double, py: Double): String {
+        val k = max(2f, min(10f, 900f / max(g.w, g.h)))
+        val bmp = android.graphics.Bitmap.createBitmap((g.w * k).toInt(), (g.h * k).toInt(), android.graphics.Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        fun sx(x: Double) = ((x - g.x0) / 0.1 * k).toFloat()
+        fun sy(y: Double) = ((y - g.y0) / 0.1 * k).toFloat()
+        val pt = Paint()
+        for (j in 0 until g.h) for (i in 0 until g.w) {
+            pt.color = when (g.s[j * g.w + i].toInt()) { 1 -> Color.WHITE; 2 -> Color.BLACK; else -> Color.rgb(150, 150, 150) }
+            c.drawRect(i * k, j * k, (i + 1) * k, (j + 1) * k, pt)
+        }
+        pt.color = Color.argb(70, 0, 0, 0); pt.strokeWidth = 1f
+        var gx = Math.ceil(g.x0 / 0.5) * 0.5
+        while (gx < g.x0 + g.w * 0.1) { c.drawLine(sx(gx), 0f, sx(gx), g.h * k, pt); gx += 0.5 }
+        var gy = Math.ceil(g.y0 / 0.5) * 0.5
+        while (gy < g.y0 + g.h * 0.1) { c.drawLine(0f, sy(gy), g.w * k, sy(gy), pt); gy += 0.5 }
+        pt.isAntiAlias = true
+        pt.color = Color.rgb(30, 90, 255); pt.strokeWidth = max(2f, k * 0.4f)
+        for (t in trail) c.drawLine(sx(t[0]), sy(t[1]), sx(t[2]), sy(t[3]), pt)
+        for (s in stations) {
+            pt.color = if (closed.any { hypot(it[0] - s[0], it[1] - s[1]) < 0.05 }) Color.rgb(220, 30, 30) else Color.rgb(30, 90, 255)
+            c.drawCircle(sx(s[0]), sy(s[1]), k * 1.2f, pt)
+        }
+        pt.color = Color.rgb(255, 140, 0)
+        for (o in opts) for (q in o.cells) c.drawRect(sx(q[0]) - k / 2, sy(q[1]) - k / 2, sx(q[0]) + k / 2, sy(q[1]) + k / 2, pt)
+        val tp = Paint().apply { color = Color.BLACK; textSize = max(14f, k * 2.6f); isFakeBoldText = true; isAntiAlias = true; textAlign = Paint.Align.CENTER }
+        for (o in opts) {
+            pt.color = Color.rgb(255, 140, 0); c.drawCircle(sx(o.sx), sy(o.sy), tp.textSize * 0.75f, pt)
+            c.drawText("${o.n}", sx(o.sx), sy(o.sy) + tp.textSize * 0.35f, tp)
+        }
+        pt.color = Color.rgb(0, 200, 0); c.drawCircle(sx(px), sy(py), k * 1.6f, pt)
+        val out = java.io.ByteArrayOutputStream()
+        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
+        return android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
     }
 
     /**
@@ -2079,6 +2193,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             val blockedTargets = ArrayList<DoubleArray>() // mete verso cui si è bloccato (dopo 4 volte la meta è "fallita")
             var houseDone = false                         // finita da sola: niente più spazio nuovo utile e raggiungibile
             val mem = ExploreMem()                        // meta scelta e zone già finite (per non tornare nelle stanze fatte)
+            val aiHistory = ArrayList<String>()           // scelte fatte dall'IA (gliele ripeto ogni volta: niente avanti e indietro)
             // porte segnate a mano sull'ultima mappa: il pianificatore le tiene aperte e le visita per prime
             val knownDoors = ArrayList<DoubleArray>()
             // (la persona vuole che il robot trovi le aperture da solo: le porte segnate a mano NON vengono date al robot)
@@ -2145,8 +2260,27 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                         var relocated = false      // sollevato e rimesso giù: la posizione la ritrova il prossimo giro (ICP)
                         for (attempt in 1..3) {
                             if (robot.isLifted) { putDownOrQuit(); relocated = true; break }
-                            val plan = next ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { planFrontier(scans, opens, trail, px, py, failed, walls = walls, mem = mem, doors = knownDoors)
+                            var plan = next ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { planFrontier(scans, opens, trail, px, py, failed, walls = walls, mem = mem, doors = knownDoors)
                                 ?: planFrontier(scans, opens, trail, px, py, failed, escape = 6, walls = walls, mem = mem, doors = knownDoors) }   // incastrato tra i mobili: prova a uscire
+                            // più mete possibili: sceglie l'IA (l'algoritmo resta per la strada sicura e se l'IA non risponde)
+                            val opts = lastOptions; val grid = lastGrid
+                            if (next == null && plan != null && opts.size >= 2 && grid != null) {
+                                say("Penso a dove andare…")
+                                val t0 = System.currentTimeMillis()
+                                val ai = aiPick(opts, grid, stations.map { doubleArrayOf(it[0], it[1]) }, mem.closed, trail, px, py, aiHistory)
+                                if (ai == null) Trace.log("MAPPA IA: nessuna risposta, decide l'algoritmo (meta 1)")
+                                else {
+                                    val o = opts.first { it.n == ai.first }
+                                    Trace.log("MAPPA IA (${System.currentTimeMillis() - t0} ms): meta ${ai.first} di ${opts.size} a (${(o.tx * 100).toInt()},${(o.ty * 100).toInt()}): ${ai.second}")
+                                    aiHistory += "fermata $n: scelta meta a ${"%.1f".format(Locale.ITALIAN, o.road)} m" + (if (o.door) " (porta)" else "") + " — ${ai.second}"
+                                    if (ai.first != 1) {
+                                        val pref = doubleArrayOf(o.tx, o.ty)
+                                        val p2 = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { planFrontier(scans, opens, trail, px, py, failed, walls = walls, mem = mem, doors = knownDoors, prefer = pref)
+                                            ?: planFrontier(scans, opens, trail, px, py, failed, escape = 6, walls = walls, mem = mem, doors = knownDoors, prefer = pref) }
+                                        if (p2 != null) plan = p2.first to "${p2.second} — IA: ${ai.second}"
+                                    } else plan = plan.first to "${plan.second} — IA: ${ai.second}"
+                                }
+                            }
                             next = null
                             if (plan == null) { houseDone = true; break }
                             val (wps, info) = plan
