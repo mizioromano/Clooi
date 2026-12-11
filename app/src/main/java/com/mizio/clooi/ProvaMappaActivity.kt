@@ -2057,6 +2057,20 @@ Rispondi solo con JSON: {"scelta": numero, "perche": "frase breve in italiano ch
             pt.color = when (g.s[j * g.w + i].toInt()) { 1 -> Color.WHITE; 2 -> Color.BLACK; else -> Color.rgb(150, 150, 150) }
             c.drawRect(i * k, j * k, (i + 1) * k, (j + 1) * k, pt)
         }
+        // muri a linea continua (idea della persona: più chiari per l'IA): unisco i punti-ostacolo vicini fino a 25 cm.
+        // Le porte (60–90 cm) restano aperte.
+        pt.color = Color.BLACK; pt.strokeWidth = max(2f, k * 0.6f); pt.isAntiAlias = true
+        for (j in 0 until g.h) for (i in 0 until g.w) {
+            if (g.s[j * g.w + i].toInt() != 2) continue
+            for (dj in 0..2) for (di in -2..2) {
+                if (dj == 0 && di <= 0) continue
+                if (di * di + dj * dj > 6) continue
+                val ii = i + di; val jj = j + dj
+                if (ii !in 0 until g.w || jj >= g.h || g.s[jj * g.w + ii].toInt() != 2) continue
+                c.drawLine((i + 0.5f) * k, (j + 0.5f) * k, (ii + 0.5f) * k, (jj + 0.5f) * k, pt)
+            }
+        }
+        pt.isAntiAlias = false
         pt.color = Color.argb(70, 0, 0, 0); pt.strokeWidth = 1f
         var gx = Math.ceil(g.x0 / 0.5) * 0.5
         while (gx < g.x0 + g.w * 0.1) { c.drawLine(sx(gx), 0f, sx(gx), g.h * k, pt); gx += 0.5 }
