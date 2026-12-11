@@ -865,6 +865,16 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         val pts = ArrayList<FloatArray>()
         val open = ArrayList<FloatArray>()
         var farKept = 0; var farDropped = 0
+        // Ogni zona del laser è un cono largo 45/8 = 5,6° e dà il bersaglio più vicino dentro il cono. Sullo spigolo di
+        // una porta il cono vede in parte lo stipite e in parte il vuoto, e il punto veniva messo al centro del cono:
+        // lo stipite "cresceva" di metà cono (5–9 cm a 1–2 m) e il varco si stringeva. Il giro a passi di 15° guarda
+        // ogni direzione con 3 zone diverse sfasate: una zona che vede lontano dimostra che il suo cono è libero fino a
+        // lì, quindi il punto vicino va messo solo nella parte del suo cono che nessun'altra zona ha visto libera.
+        val ZW = 45.0 / 8; val B = 720            // bin da 0,5°
+        val freeTo = DoubleArray(B)
+        class Rd(val a: Double, val r: Double)    // a = gradi nel verso della mappa (h + 180 + o), r = metri (0 = aperto)
+        val rds = ArrayList<Rd>(); val openA = ArrayList<Double>()
+        fun coneBins(a: Double): IntRange = (kotlin.math.floor((a - ZW / 2) * 2).toInt() + 1) until kotlin.math.floor((a + ZW / 2) * 2).toInt()
         for (i in 0 until scans.size - 1) for ((k, od) in horizontal(scans[i].second).withIndex()) {
             val h = scans[i].first; val o = od.first; var d = od.second
             if (d <= 0) {
@@ -874,13 +884,29 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             }
             if (d <= 0 || d > 4000) {
                 // nessun ritorno affidabile: lì è libero almeno fino a 1,9 m
-                val a = Math.toRadians(h + 180 + o)
-                open += floatArrayOf((1.9 * kotlin.math.cos(a)).toFloat(), (-1.9 * kotlin.math.sin(a)).toFloat())
+                // tutto il cono è libero: 3 raggi (centro e ±2°) così anche la mappa lo vede libero per intero
+                openA += h + 180 + o
+                for (da in doubleArrayOf(-2.0, 0.0, 2.0)) {
+                    val a = Math.toRadians(h + 180 + o + da)
+                    open += floatArrayOf((1.9 * kotlin.math.cos(a)).toFloat(), (-1.9 * kotlin.math.sin(a)).toFloat())
+                }
                 continue
             }
-            val a = Math.toRadians(h + 180 + o)          // la retrocamera guarda all'indietro
-            pts += floatArrayOf((d / 1000.0 * kotlin.math.cos(a)).toFloat(), (-d / 1000.0 * kotlin.math.sin(a)).toFloat())
+            rds += Rd(h + 180 + o, d / 1000.0)
         }
+        for (rd in rds) for (b in coneBins(rd.a)) freeTo[Math.floorMod(b, B)] = max(freeTo[Math.floorMod(b, B)], rd.r)
+        for (a in openA) for (b in coneBins(a)) freeTo[Math.floorMod(b, B)] = max(freeTo[Math.floorMod(b, B)], 1.9)
+        var moved = 0; var dropped = 0
+        for (rd in rds) {
+            val tol = max(0.05, 0.04 * rd.r)
+            val keep = coneBins(rd.a).filter { freeTo[Math.floorMod(it, B)] < rd.r + tol }
+            if (keep.isEmpty()) { dropped++; continue }          // tutto il cono visto libero più in là: lettura sbagliata
+            val am = (keep.first() + keep.last() + 1) / 4.0      // centro della parte rimasta, gradi
+            if (abs(am - rd.a) > 0.3) moved++
+            val a = Math.toRadians(am)          // la retrocamera guarda all'indietro (già nel verso di rd.a)
+            pts += floatArrayOf((rd.r * kotlin.math.cos(a)).toFloat(), (-rd.r * kotlin.math.sin(a)).toFloat())
+        }
+        Trace.log("LASER bordi dei coni: $moved punti spostati verso l'ostacolo, $dropped tolti")
         // mobili bassi (divano, letto): la colonna alta li vede vicini sopra il pavimento libero. Diventano "parete".
         for ((h, g) in scans.dropLast(1)) for (k in 0 until 8) {
             val d = g[k * 8 + 7]
@@ -1298,6 +1324,39 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
     }
 
+    /**
+     * Mappa "a voto" (celle da 5 cm). Unendo i punti di tutte le fermate, ogni fermata ha qualche cm e 1–2° di errore:
+     * lo stipite di una porta finisce spostato di 5–10 cm dentro il varco, e l'unione tiene il peggiore → una porta da
+     * 80 cm diventava 35 cm. Qui ogni raggio del laser (anche quelli senza ritorno, liberi fino a 1,9 m) vota "libero"
+     * per le celle che attraversa fino a 5 cm prima del suo punto, e ogni punto vota "occupato" per la sua cella: un
+     * punto resta solo se la sua cella è colpita almeno tante volte quante è attraversata.
+     * Prova in simulazione (porta da 80 cm, 6 fermate con errore 5 cm e 1,5°): unione 55–60 cm, a voto 80–85 cm.
+     * Restituisce i punti tenuti (gli stessi oggetti di [scans]).
+     */
+    private fun voteKeep(scans: List<Pair<DoubleArray, List<FloatArray>>>, opens: List<List<FloatArray>>): HashSet<FloatArray> {
+        val res = 0.05
+        fun key(x: Double, y: Double): Long = (kotlin.math.floor(x / res).toLong() shl 32) xor (kotlin.math.floor(y / res).toLong() and 0xffffffffL)
+        val free = HashMap<Long, Int>(); val hit = HashMap<Long, Int>()
+        val seen = HashSet<Long>()
+        fun carve(ox: Double, oy: Double, x: Double, y: Double, stop: Double) {
+            val d = hypot(x - ox, y - oy); if (d < 1e-3) return
+            val n = ((d - stop) / (res / 2)).toInt(); seen.clear()
+            for (t in 0 until n) {
+                val r = t * res / 2
+                val k = key(ox + (x - ox) * r / d, oy + (y - oy) * r / d)
+                if (seen.add(k)) free[k] = (free[k] ?: 0) + 1
+            }
+        }
+        scans.forEachIndexed { si, (o, pts) ->
+            for (p in pts) carve(o[0], o[1], p[0].toDouble(), p[1].toDouble(), 0.05)
+            opens.getOrNull(si)?.forEach { p -> carve(o[0], o[1], p[0].toDouble(), p[1].toDouble(), 0.0) }
+            for (p in pts) { val k = key(p[0].toDouble(), p[1].toDouble()); hit[k] = (hit[k] ?: 0) + 1 }
+        }
+        val keep = HashSet<FloatArray>()
+        for ((_, pts) in scans) for (p in pts) { val k = key(p[0].toDouble(), p[1].toDouble()); if ((free[k] ?: 0) <= (hit[k] ?: 0)) keep += p }
+        return keep
+    }
+
     /** Spazio mai visto (celle da 10 cm) che il laser vedrebbe dalla posizione del robot, calcolato dall'ultimo piano. */
     private var lastHereGain = 0
     /** Perché l'ultimo piano non ha trovato mete (per il messaggio di fine). */
@@ -1376,7 +1435,10 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             }
         }
         for ((o, pts) in scans) for (p in pts) { val i = g.ix(p[0].toDouble()); val j = g.iy(p[1].toDouble()); if (g.ok(i, j)) { val c = j * g.w + i; hitCnt[c]++; hitNear[c] = min(hitNear[c], hypot(p[0] - o[0], p[1] - o[1]).toFloat()) } }
-        fun solid(x: Double, y: Double): Boolean {
+        val voted = voteKeep(scans, opens)
+        fun solid(p: FloatArray): Boolean {
+            if (p !in voted) return false
+            val x = p[0].toDouble(); val y = p[1].toDouble()
             if (atDoor(x, y)) return false
             val i = g.ix(x); val j = g.iy(y); if (!g.ok(i, j)) return false
             val c = j * g.w + i
@@ -1386,7 +1448,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             return freeCnt[c] <= 2 * hitCnt[c]
         }
         for (t in trail) g.line(g.ix(t[0]), g.iy(t[1]), g.ix(t[2]), g.iy(t[3])) { i, j -> if (g.ok(i, j) && g.s[j * g.w + i].toInt() == 0) g.s[j * g.w + i] = 1; true }
-        for ((_, pts) in scans) for (p in pts) { if (!solid(p[0].toDouble(), p[1].toDouble())) continue; val i = g.ix(p[0].toDouble()); val j = g.iy(p[1].toDouble()); g.s[j * g.w + i] = 2 }
+        for ((_, pts) in scans) for (p in pts) { if (!solid(p)) continue; val i = g.ix(p[0].toDouble()); val j = g.iy(p[1].toDouble()); g.s[j * g.w + i] = 2 }
         // dove il robot è stato fermo è sicuramente libero
         for ((ox, oy) in scans.map { it.first[0] to it.first[1] } + listOf(px to py)) {
             val i0 = g.ix(ox); val j0 = g.iy(oy)
@@ -1418,7 +1480,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 if (d < clr[jj * g.w + ii]) clr[jj * g.w + ii] = d
             }
         }
-        for ((_, pts) in scans) for (p in pts) if (solid(p[0].toDouble(), p[1].toDouble())) addClr(p[0].toDouble(), p[1].toDouble())
+        for ((_, pts) in scans) for (p in pts) if (solid(p)) addClr(p[0].toDouble(), p[1].toDouble())
         for (w in walls) if (wallOk(w)) addClr(w[0], w[1])
         val bpath = BooleanArray(g.w * g.h) { clr[it] < need }     // centro del robot ad almeno 15 cm dagli ostacoli (10 se non c'è altro)
         // BFS dal robot sulle celle libere non bloccate
@@ -1969,6 +2031,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             // (la persona vuole che il robot trovi le aperture da solo: le porte segnate a mano NON vengono date al robot)
             if (knownDoors.isNotEmpty()) Trace.log("MAPPA porte segnate a mano: ${knownDoors.joinToString(" ") { "(${(it[0] * 100).toInt()},${(it[1] * 100).toInt()})" }}")
             val scans = ArrayList<Pair<DoubleArray, List<FloatArray>>>()   // per fermata: posizione e punti (mondo)
+            // (la mappa mostrata e salvata è quella "a voto", vedi voteKeep: i punti sbavati che chiudono le porte non ci sono)
             val trail = ArrayList<DoubleArray>()          // tratti percorsi (x1, y1, x2, y2): lì è libero
             val opens = ArrayList<List<FloatArray>>()     // per fermata: direzioni senza ritorno (mondo)
             val doorsSeen = ArrayList<FloatArray>(); val obstSeen = ArrayList<FloatArray>()
@@ -2006,7 +2069,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     stations += doubleArrayOf(px, py, pth, err)
                     if (n == 1) rooms += Room(px, py, roomProfile(world, px, py))   // la stanza di partenza (per «solo questa stanza»)
                     log.appendLine("Fermata $n: x=${(px * 100).toInt()} y=${(py * 100).toInt()} cm, errore ${"%.1f".format(err)} cm, combaciamento ${"%.0f".format(mm * 100)}%")
-                    mapView.showScan(map, emptyList(), stations.map { floatArrayOf(it[0].toFloat(), it[1].toFloat()) })
+                    mapView.showScan(voteKeep(scans, opens).let { k -> map.filter { it in k } }, emptyList(), stations.map { floatArrayOf(it[0].toFloat(), it[1].toFloat()) })
                     val dn = findDoors(world, px, py, map); val on = findMiddleObstacles(world, px, py)
                     doorsSeen += dn; obstSeen += on
                     val doors = merge(doorsSeen, 0.5); val obst = merge(obstSeen, 0.5)
@@ -2040,7 +2103,9 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                             for (wp in wps) {
                                 val dx = wp[0] - px; val dy = wp[1] - py
                                 val seg = hypot(dx, dy)
-                                if (seg < 0.15) continue
+                                // tappe intermedie sotto 15 cm le salto, ma l'ultima no (anche 5 cm): è quella dentro la porta.
+                                // Prima la saltava e il robot si fermava 10 cm prima della soglia, senza vedere la stanza.
+                                if (seg < (if (wp === wps.last()) 0.05 else 0.15)) continue
                                 val b = Math.toDegrees(atan2(-dy, dx))
                                 if (blockedTries.any { hypot(it[0] - px, it[1] - py) < 0.25 && abs(norm(it[2] - b)) < 25 }) {
                                     Trace.log("MAPPA tratta verso ${b.toInt()}° già fallita da qui: non la ripeto")
@@ -2089,6 +2154,12 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                             if (attempt == 3) break
                             // spostato di almeno 50 cm: rifaccio il giro qui (la posizione da ruote dopo 1–2 m sbaglia di decine
                             // di cm, il giro col laser la corregge; proseguire senza giro faceva sbattere contro mobili "spostati")
+                            // bloccato a meno di 90 cm dalla meta (di solito la soglia di una porta stretta): faccio il giro
+                            // proprio qui. Visto da vicino il varco è preciso al centimetro e il giro ripulisce la mappa
+                            // sbavata; senza giro ripianificava sulla stessa mappa sbagliata e andava altrove.
+                            if (blockedNow && hypot(px - sx, py - sy) >= 0.3 && hypot(wps.last()[0] - px, wps.last()[1] - py) < 0.9) {
+                                Trace.log("MAPPA bloccato vicino alla meta: rifaccio il giro qui"); break
+                            }
                             if (hypot(px - sx, py - sy) >= 0.5) {
                                 // in un posto nuovo: rifaccio il giro qui, a meno che da qui non vedrei quasi niente di nuovo
                                 // e dall'ultimo giro ho fatto poca strada (oltre 3 m la posizione da ruote non è più affidabile)
@@ -2175,19 +2246,19 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     }
                     px += done * kotlin.math.cos(dir); py -= done * kotlin.math.sin(dir)
                 }
-                saveLaserMap(stations, map)
+                saveLaserMap(stations, voteKeep(scans, opens).let { k -> map.filter { it in k } })
                 if (!singleRoom && houseDone) speak("Ho finito la mappa: ho visto tutto quello che riesco a raggiungere, in ${stations.size} fermate.")
                 else speak("Ho finito la mappa: ${stations.size} fermate.")
                 say("Mappa finita: ${stations.size} fermate, ${map.size} punti.\n$log\nRosso = pareti e mobili, linea = percorso. Ora tocca la mappa per segnare le porte e i nomi delle stanze.")
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                robot.stop(); if (map.isNotEmpty()) saveLaserMap(stations, map)
+                robot.stop(); if (map.isNotEmpty()) saveLaserMap(stations, voteKeep(scans, opens).let { k -> map.filter { it in k } })
                 say("Mappa interrotta: una fermata ci ha messo troppo (robot bloccato?). Mappa salvata fin qui.\n$log")
             } catch (e: kotlinx.coroutines.CancellationException) {
-                robot.stop(); if (map.isNotEmpty()) saveLaserMap(stations, map)
+                robot.stop(); if (map.isNotEmpty()) saveLaserMap(stations, voteKeep(scans, opens).let { k -> map.filter { it in k } })
                 throw e
             } catch (e: Exception) {
                 robot.stop()
-                if (map.isNotEmpty()) saveLaserMap(stations, map)
+                if (map.isNotEmpty()) saveLaserMap(stations, voteKeep(scans, opens).let { k -> map.filter { it in k } })
                 say("Mappa interrotta: ${e.message}\n$log")
             } finally {
                 robot.mappingFloor = false; robot.rearFloorAt = 0L
