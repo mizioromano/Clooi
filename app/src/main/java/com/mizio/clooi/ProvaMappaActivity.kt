@@ -1395,11 +1395,12 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         // nessuna meta con il margine normale (15 cm dagli ostacoli): riprovo con 10 cm. Le porte viste di sbieco o
         // con lo stipite e la porta aperta accanto sulla mappa sembrano strette (i punti di fermate diverse si sbavano
         // di qualche cm), ma il robot è largo 12 cm e ci passa; in retromarcia il laser lo ferma se è davvero chiuso.
-        // Qui non conto le macchie messe dopo un blocco (sono una stima larga 24 cm che chiude una porta stretta):
+        // Qui non conto le macchie stimate dopo un blocco (larghe 24 cm, chiudono una porta stretta), ma sì gli ostacoli
+        // misurati dal laser quando si è fermato (hanno un terzo valore):
         // e un posto fallito una volta sola (bloccato sulla soglia, col percorso tirato rasente lo stipite) si riprova una
         // seconda volta; dalla seconda resta fallito, quindi non riprova all'infinito.
         fun narrower(): Pair<List<DoubleArray>, String>? = if (need < 0.12) null else
-            planFrontier(scans, opens, trail, px, py, failed.filter { f -> failed.count { hypot(it[0] - f[0], it[1] - f[1]) < 0.3 } >= 2 }, escape, emptyList(), mem, doors, 0.10)?.let { it.first to "passaggio stretto: " + it.second }
+            planFrontier(scans, opens, trail, px, py, failed.filter { f -> failed.count { hypot(it[0] - f[0], it[1] - f[1]) < 0.3 } >= 2 }, escape, walls.filter { it.size > 2 }, mem, doors, 0.10)?.let { it.first to "passaggio stretto: " + it.second }
         // porte segnate a mano sulla mappa: i punti entro 45 cm (stipiti, gambe di mobili accanto, punti "sbavati")
         // non contano come ostacolo, così il varco resta aperto e la stanza dietro diventa una meta
         fun atDoor(x: Double, y: Double) = doors.any { hypot(it[0] - x, it[1] - y) < 0.45 }
@@ -2023,6 +2024,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             val failed = ArrayList<DoubleArray>()         // mete dove non è riuscito ad andare
             val walls = ArrayList<DoubleArray>()          // ostacoli invisibili al laser trovati andando in retromarcia
             val blockedTries = ArrayList<DoubleArray>()   // tratte fallite: (x, y da dove, direzione in gradi) — da lì non le ripeto
+            val goalBlocks = ArrayList<DoubleArray>()     // mete (frontiere) inseguite quando si è bloccato
             val blockedTargets = ArrayList<DoubleArray>() // mete verso cui si è bloccato (dopo 4 volte la meta è "fallita")
             var houseDone = false                         // finita da sola: niente più spazio nuovo utile e raggiungibile
             val mem = ExploreMem()                        // meta scelta e zone già finite (per non tornare nelle stanze fatte)
@@ -2134,9 +2136,27 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                                     // bloccato: probabilmente un ostacolo che il laser nel giro non vede (gambe di sedie/tavolo).
                                     // Segno una macchia larga quanto una sedia, così i prossimi percorsi passano altrove.
                                     val dir = Math.toRadians(h2 + 180)
-                                    val r0 = if (back == Back.NEAR) (lastBackNearMm / 1000.0).coerceIn(0.15, 0.3) else 0.2
-                                    for (rr in doubleArrayOf(r0, r0 + 0.1, r0 + 0.2)) for (lat in doubleArrayOf(-0.12, 0.0, 0.12))
-                                        walls += doubleArrayOf(px + rr * kotlin.math.cos(dir) + lat * kotlin.math.sin(dir), py - rr * kotlin.math.sin(dir) + lat * kotlin.math.cos(dir))
+                                    // 0.76: se a fermarmi è stato il laser, segno l'ostacolo com'è davvero: per ogni riga del laser
+                                    // (spicchio di 5,6°) la distanza più vicina nelle colonne che vedono gli ostacoli (3–6) e in quella
+                                    // alta (bordo di letto/divano, che le righe orizzontali del giro passano sotto). Prima segnavo
+                                    // una macchia di 24 cm e il percorso successivo passava 20 cm più in là, contro lo stesso mobile
+                                    // (prova 11/12: 10 tentativi nello stesso punto).
+                                    val gNow = if (back == Back.NEAR) laser else null
+                                    var seen = 0
+                                    if (gNow != null) for (k in 0 until 8) {
+                                        var m = Int.MAX_VALUE
+                                        for (col in 3..6) { val d = gNow[k * 8 + col]; if (d in 1 until m) m = d }
+                                        val d7 = gNow[k * 8 + 7]; if (d7 in 1..500 && (d7 * 0.94).toInt() < m) m = (d7 * 0.94).toInt()
+                                        if (m > 600) continue
+                                        val a = Math.toRadians(h2 + 180 + rowOffset(k)); val r = m / 1000.0
+                                        walls += doubleArrayOf(px + r * kotlin.math.cos(a), py - r * kotlin.math.sin(a), 1.0); seen++   // 3° valore = misurato dal laser
+                                    }
+                                    if (seen < 2) {
+                                        val r0 = if (back == Back.NEAR) (lastBackNearMm / 1000.0).coerceIn(0.15, 0.3) else 0.2
+                                        for (rr in doubleArrayOf(r0, r0 + 0.1, r0 + 0.2)) for (lat in doubleArrayOf(-0.12, 0.0, 0.12))
+                                            walls += doubleArrayOf(px + rr * kotlin.math.cos(dir) + lat * kotlin.math.sin(dir), py - rr * kotlin.math.sin(dir) + lat * kotlin.math.cos(dir))
+                                    }
+                                    Trace.log("MAPPA ostacolo segnato: ${if (seen >= 2) "$seen punti dal laser" else "macchia stimata"}")
                                     blockedTries += doubleArrayOf(ox, oy, b)
                                     log.appendLine("Fermata $n: bloccato dopo ${(done * 100).toInt()} cm, segno l'ostacolo e passo altrove")
                                     blockedNow = true; break
@@ -2147,6 +2167,15 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                                 // la meta diventa "fallita" solo se mi blocco già lì vicino o alla quarta volta:
                                 // l'ostacolo lo ricordano i "walls", e la porta o la stanza dietro restano da esplorare
                                 val tgt = wps.last()
+                                // la stessa meta (frontiera) inseguita da strade diverse: le tappe finali cambiano di 30–80 cm
+                                // ogni volta e non risultava mai "fallita". Alla terza volta bloccato sulla stessa meta la lascio.
+                                mem.goal?.let { gl ->
+                                    goalBlocks += gl
+                                    if (goalBlocks.count { hypot(it[0] - gl[0], it[1] - gl[1]) < 1.0 } >= 3) {
+                                        failed += gl; failed += gl; mem.goal = null   // due volte: vale anche nel tentativo «stretto»
+                                        Trace.log("MAPPA meta (${(gl[0] * 100).toInt()},${(gl[1] * 100).toInt()}) bloccata 3 volte: la lascio")
+                                    }
+                                }
                                 val times = blockedTargets.count { hypot(it[0] - tgt[0], it[1] - tgt[1]) < 0.6 }
                                 if (times >= 3 || hypot(tgt[0] - px, tgt[1] - py) < 0.6) failed += tgt
                                 blockedTargets += tgt
@@ -2488,12 +2517,14 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         override fun onDraw(c: Canvas) {
             c.drawColor(Color.parseColor("#0B0F14"))
             val all = track + obstacles + second
-            val cx = if (track.isEmpty()) 0f else track.first()[0]
-            val cz = if (track.isEmpty()) 0f else track.first()[1]
-            var span = 1.0f
-            for (p in all) span = max(span, max(abs(p[0] - cx), abs(p[1] - cz)))
-            span = min(span * 1.15f, 6f)
-            val scale = min(width, height) / (2 * span)
+            // tutta la mappa dentro lo schermo: centro del riquadro che la contiene, scala dal lato che sta più stretto
+            // (prima era centrata sulla partenza con al massimo 6 m: la camera in alto restava fuori schermo)
+            var x0 = Float.MAX_VALUE; var x1 = -Float.MAX_VALUE; var z0 = Float.MAX_VALUE; var z1 = -Float.MAX_VALUE
+            for (p in all) { x0 = min(x0, p[0]); x1 = max(x1, p[0]); z0 = min(z0, p[1]); z1 = max(z1, p[1]) }
+            if (all.isEmpty()) { x0 = -1f; x1 = 1f; z0 = -1f; z1 = 1f }
+            val cx = (x0 + x1) / 2; val cz = (z0 + z1) / 2
+            val hx = max(1f, (x1 - x0) / 2 * 1.08f); val hz = max(1f, (z1 - z0) / 2 * 1.08f)
+            val scale = min(width / (2 * hx), height / (2 * hz))
             vCx = cx; vCz = cz; vScale = scale
             fun sx(x: Float) = width / 2f + (x - cx) * scale
             fun sy(z: Float) = height / 2f + (z - cz) * scale
