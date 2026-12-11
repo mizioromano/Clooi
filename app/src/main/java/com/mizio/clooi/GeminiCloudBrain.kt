@@ -88,6 +88,7 @@ class GeminiCloudBrain(private val prefs: Prefs) {
                 try { return callModel(req, m) } catch (e: Busy) {
                     last = e; kotlinx.coroutines.delay(800L * (attempt + 1))
                 } catch (e: NotFound) { last = e; break }
+                catch (e: Quota) { last = IllegalStateException(e.message); break }   // ogni modello ha le sue domande gratis: provo il prossimo
             }
         }
         throw last ?: IllegalStateException("Gemini non risponde")
@@ -95,9 +96,10 @@ class GeminiCloudBrain(private val prefs: Prefs) {
 
     class Busy(msg: String) : Exception(msg)
     class NotFound(msg: String) : Exception(msg)
+    class Quota(msg: String) : Exception(msg)
 
     companion object {
-        private val FALLBACK_MODELS = listOf("gemini-flash-lite-latest", "gemini-flash-latest", "gemini-2.5-flash-lite")
+        private val FALLBACK_MODELS = listOf("gemini-flash-lite-latest", "gemini-flash-latest", "gemini-2.5-flash-lite", "gemini-2.5-flash")
     }
 
     private suspend fun callModel(req: JSONObject, model: String): String = withContext(Dispatchers.IO) {
@@ -116,7 +118,7 @@ class GeminiCloudBrain(private val prefs: Prefs) {
             throw IllegalStateException(when (code) {
                 400, 403 -> "La chiave di Gemini non va bene. $msg"
                 404 -> throw NotFound("modello $model inesistente")
-                429 -> "Ho finito le domande gratis per adesso, riprova più tardi."
+                429 -> throw Quota("Ho finito le domande gratis per adesso, riprova più tardi.")
                 500, 502, 503, 504 -> throw Busy("Gemini intasato")
                 else -> "Errore Gemini $code: $msg"
             })

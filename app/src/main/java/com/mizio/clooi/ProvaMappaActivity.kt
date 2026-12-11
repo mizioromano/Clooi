@@ -2255,6 +2255,26 @@ Rispondi solo con JSON: {"scelta": numero, "perche": "frase breve in italiano ch
                 /** Sposta la posizione stimata di [back] m in retromarcia (negativo = in avanti), con il muso a [h] gradi. */
                 fun shift(back: Double, h: Double) { val dir = Math.toRadians(h + 180); px += back * kotlin.math.cos(dir); py -= back * kotlin.math.sin(dir) }
                 var stuckStations = 0                      // fermate di fila da cui non è riuscito a spostarsi
+                var blockStreak = 0                        // tratte bloccate di fila (0.84: dopo 3 torno sulla strada già fatta)
+                /**
+                 * 0.84 (prova 0.83: in cucina bloccato 6 volte sull'uscita, la mappa con gli ostacoli segnati sembrava chiusa):
+                 * torno indietro sulla strada che ho percorso davvero (era libera), a ritroso fino a 2,5 m e almeno 1,2 m da qui.
+                 */
+                var retraceCut = -1                        // se torno indietro di nuovo, continuo da dove era arrivato il ritorno di prima
+                fun retrace(): Pair<List<DoubleArray>, String>? {
+                    val pts = ArrayList<DoubleArray>(); var tot = 0.0; var lx = px; var ly = py
+                    var k = (if (retraceCut in 0..trail.size) retraceCut else trail.size) - 1
+                    while (k >= 0) {
+                        val t = trail[k]; k--
+                        val d = hypot(t[0] - lx, t[1] - ly)
+                        if (d < 0.15) continue
+                        pts += doubleArrayOf(t[0], t[1]); tot += d; lx = t[0]; ly = t[1]
+                        if (tot >= 2.5 && hypot(t[0] - px, t[1] - py) >= 1.2) break
+                    }
+                    retraceCut = k + 1
+                    return if (pts.isEmpty() || tot < 0.3) null
+                    else pts to "mi sono bloccato 3 volte di fila: torno indietro sulla strada già fatta (${(tot * 100).toInt()} cm)"
+                }
                 for (n in 1..MAX_STATIONS) {
                     Trace.log("MAPPA inizio fermata $n")
                     val hU = robot.heading - Math.toDegrees(pth)
@@ -2300,11 +2320,13 @@ Rispondi solo con JSON: {"scelta": numero, "perche": "frase breve in italiano ch
                         var relocated = false      // sollevato e rimesso giù: la posizione la ritrova il prossimo giro (ICP)
                         for (attempt in 1..3) {
                             if (robot.isLifted) { putDownOrQuit(); relocated = true; break }
-                            var plan = next ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { planFrontier(scans, opens, trail, px, py, failed, walls = walls, mem = mem, doors = knownDoors)
+                            val back = if (next == null && blockStreak >= 3) retrace() else null
+                            if (back != null) blockStreak = 0
+                            var plan = back ?: next ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { planFrontier(scans, opens, trail, px, py, failed, walls = walls, mem = mem, doors = knownDoors)
                                 ?: planFrontier(scans, opens, trail, px, py, failed, escape = 6, walls = walls, mem = mem, doors = knownDoors) }   // incastrato tra i mobili: prova a uscire
                             // più mete possibili: sceglie l'IA (l'algoritmo resta per la strada sicura e se l'IA non risponde)
                             val opts = lastOptions; val grid = lastGrid
-                            if (next == null && plan != null && opts.size >= 2 && grid != null) {
+                            if (back == null && next == null && plan != null && opts.size >= 2 && grid != null) {
                                 say("Penso a dove andare…")
                                 val t0 = System.currentTimeMillis()
                                 val ai = aiPick(opts, grid, stations.map { doubleArrayOf(it[0], it[1]) }, mem.closed, trail, px, py, aiHistory,
@@ -2389,6 +2411,7 @@ Rispondi solo con JSON: {"scelta": numero, "perche": "frase breve in italiano ch
                                 }
                             }
                             if (relocated) break
+                            if (blockedNow) blockStreak++ else { blockStreak = 0; if (back == null) retraceCut = -1 }
                             if (blockedNow) {
                                 // la meta diventa "fallita" solo se mi blocco già lì vicino o alla quarta volta:
                                 // l'ostacolo lo ricordano i "walls", e la porta o la stanza dietro restano da esplorare
