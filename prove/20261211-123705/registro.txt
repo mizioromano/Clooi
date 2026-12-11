@@ -1,0 +1,26 @@
+Robot: NON collegato
+ARCore: PAUSED (NONE)  (perso 6 volte, salti 0)
+Testa: 161  inclinazione retrocamera 0,70 (0 = orizzontale)
+Posizione: x=-35 z=31 h=-76 cm  dir=-8°
+Profondità ARCore: supportata, 3007 immagini
+Laser 8×8: 0,3 al secondo, 64/64 zone, totale 4158
+Laser al centro: 1 cm
+
+12:29:48.161 CAMERA FRONTALE (frontale collegata)
+12:30:30.051 PROVA ARCore pronto: camera=0 profondità=true
+12:30:31.177 PROVA ARCore avviato
+12:30:32.469 PROVA chiavi Samsung nei metadati (95): samsung.android.control.liveHdrLevel, samsung.android.control.liveHdrMode, samsung.android.control.liveHdrState, samsung.android.control.meteringMode, samsung.android.control.touchAeState, samsung.android.control.pafMode, samsung.android.control.lightConditionEnableMode, samsung.android.control.lightCondition, samsung.android.control.shootingMode, samsung.android.control.evCompensationValue, samsung.android.control.captureHint, samsung.android.control.colorTemperature, samsung.android.control.burstShotFps, samsung.android.control.dofSingleData, samsung.android.control.dofMultiInfo, samsung.android.control.dofMultiData, samsung.android.control.wbLevel, samsung.android.control.multiAfMode, samsung.android.control.adaptiveLensCondition, samsung.android.control.adaptiveLensModeState, samsung.android.control.multiviewCropRoi, samsung.android.control.transientAction, samsung.android.control.zoomJumpTargetRatio, samsung.android.control.beautySceneIndex, samsung.android.control.brightnessValue, samsung.android.control.recordingMotionSpeedMode, samsung.android.control.requestHint, samsung.android.control.enableAIDenoiser, samsung.android.control.brightenRatio, samsung.android.control.superSlowMotionMode, samsung.android.control.superSlowMotionTrigger, samsung.android.control.beautyFaceRetouchLevel, samsung.android.control.beautyFaceSkinColor, samsung.android.control.sceneDetectionInfo, samsung.android.control.sunDetectionInfo, samsung.android.control.strBvOffset, samsung.android.control.runningPhysicalId, samsung.android.control.dynamicShotCondition, samsung.android.control.dynamicShotHint, samsung.android.control.dynamicShotExtraInfo
+12:30:40.369 PROVA Ultima mappa: 13 fermate, 1111 punti. Segnate a mano: 0 porte, 0 stanze.
+Tocca la mappa dove c'è una porta o in mezzo a una stanza per segnarla. Tocca vicino a una scritta per toglierla.
+12:30:53.357 INVIO Invio a Claude non riuscito: registro.txt: HTTP 403 {"message":"Resource not accessible by personal access token","documentation_url":"https://docs.github.com/rest/repos/co; laser_map.json: HTTP 403 {"message":"Resource not accessible by personal access token","documentation_url":"https://docs.github.com/rest/repos/co; mappa.png: HTTP 403 {"message":"Resource not accessible by personal access token","documentation_url":"https://docs.github.com/rest/repos/co
+12:31:10.979 PROVA ARCore perso: NONE
+12:31:12.677 PROVA ARCore perso: NONE
+12:34:04.674 PROVA ARCore avviato
+12:34:04.708 PROVA ARCore perso: NONE
+12:34:07.198 INVIO Invio a Claude non riuscito: registro.txt: HTTP 403 {"message":"Resource not accessible by personal access token","documentation_url":"https://docs.github.com/rest/repos/co; laser_map.json: HTTP 403 {"message":"Resource not accessible by personal access token","documentation_url":"https://docs.github.com/rest/repos/co; mappa.png: HTTP 403 {"message":"Resource not accessible by personal access token","documentation_url":"https://docs.github.com/rest/repos/co
+12:34:20.762 INVIO Invio a Claude non riuscito: registro.txt: HTTP 403 {"message":"Resource not accessible by personal access token","documentation_url":"https://docs.github.com/rest/repos/co; laser_map.json: HTTP 403 {"message":"Resource not accessible by personal access token","documentation_url":"https://docs.github.com/rest/repos/co; mappa.png: HTTP 403 {"message":"Resource not accessible by personal access token","documentation_url":"https://docs.github.com/rest/repos/co
+12:34:42.630 INVIO Invio a Claude non riuscito: registro.txt: HTTP 403 {"message":"Resource not accessible by personal access token","documentation_url":"https://docs.github.com/rest/repos/co; laser_map.json: HTTP 403 {"message":"Resource not accessible by personal access token","documentation_url":"https://docs.github.com/rest/repos/co; mappa.png: HTTP 403 {"message":"Resource not accessible by personal access token","documentation_url":"https://docs.github.com/rest/repos/co
+12:34:49.367 PROVA ARCore perso: NONE
+12:34:51.797 PROVA ARCore perso: INSUFFICIENT_LIGHT
+12:37:03.977 PROVA ARCore avviato
+12:37:04.009 PROVA ARCore perso: NONE
