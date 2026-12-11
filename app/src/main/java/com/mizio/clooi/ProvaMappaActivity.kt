@@ -1003,10 +1003,14 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             val i0 = g.ix(ox); val j0 = g.iy(oy)
             for (dj in -1..1) for (di in -1..1) if (g.ok(i0 + di, j0 + dj)) g.s[(j0 + dj) * g.w + i0 + di] = 1
         }
-        // ostacoli allargati di 2 celle
+        // ostacoli allargati di ~12 cm (il robot è largo ~12 cm: basta mezzo robot più un po' di margine)
         val blocked = BooleanArray(g.w * g.h)
         for (j in 0 until g.h) for (i in 0 until g.w) if (g.s[j * g.w + i].toInt() == 2)
-            for (dj in -2..2) for (di in -2..2) if (di * di + dj * dj <= 5 && g.ok(i + di, j + dj)) blocked[(j + dj) * g.w + i + di] = true
+            for (dj in -1..1) for (di in -1..1) if (g.ok(i + di, j + dj)) blocked[(j + dj) * g.w + i + di] = true
+        // dove il robot è già passato si può ripassare, anche se sulla mappa sembra stretto
+        val passable = BooleanArray(g.w * g.h)
+        for (t in trail) g.line(g.ix(t[0]), g.iy(t[1]), g.ix(t[2]), g.iy(t[3])) { i, j -> if (g.ok(i, j)) passable[j * g.w + i] = true; true }
+        for ((o, _) in scans) { val i = g.ix(o[0]); val j = g.iy(o[1]); if (g.ok(i, j)) passable[j * g.w + i] = true }
         // BFS dal robot sulle celle libere non bloccate
         val start = g.iy(py) * g.w + g.ix(px)
         val dist = IntArray(g.w * g.h) { -1 }; val parent = IntArray(g.w * g.h) { -1 }
@@ -1019,7 +1023,8 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 val n = nj * g.w + ni
                 // vicino al robot (30 cm) si può passare anche se "troppo vicino" a un ostacolo: è lì che si trova adesso
                 val nearStart = abs(ni - start % g.w) <= escape && abs(nj - start / g.w) <= escape
-                if (dist[n] >= 0 || (blocked[n] && !nearStart) || g.s[n].toInt() != 1) continue
+                if (dist[n] >= 0) continue
+                if (!passable[n] && ((blocked[n] && !nearStart) || g.s[n].toInt() != 1)) continue
                 dist[n] = dist[c] + 1; parent[n] = c; q.add(n)
             }
         }
@@ -1060,7 +1065,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         cells.reverse()
         fun clear(a: Int, b: Int): Boolean {
             var ok = true
-            g.line(a % g.w, a / g.w, b % g.w, b / g.w) { i, j -> val n = j * g.w + i; if (blocked[n] || g.s[n].toInt() != 1) { ok = false; false } else true }
+            g.line(a % g.w, a / g.w, b % g.w, b / g.w) { i, j -> val n = j * g.w + i; if (!passable[n] && (blocked[n] || g.s[n].toInt() != 1)) { ok = false; false } else true }
             return ok
         }
         val wps = ArrayList<DoubleArray>(); var from = 0; var total = 0.0; var lx = px; var ly = py
