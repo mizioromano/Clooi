@@ -72,7 +72,7 @@ import kotlin.math.tan
 @Suppress("DEPRECATION")
 class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
     companion object {
-        const val STEPS = 24; const val MAX_RANGE = 2100; const val LONG_RANGE = 3000; const val MAX_LEG_PATH = 3.5; const val MAX_STATIONS = 25; const val ROOM_STOPS = 2; const val SPACING = 1.1
+        const val STEPS = 24; const val MAX_RANGE = 2100; const val LONG_RANGE = 3000; const val MAX_LEG_PATH = 3.5; const val MAX_STATIONS = 35; const val SHORT_LEG = 1.0; const val ROOM_STOPS = 2; const val SPACING = 1.1
         /** Inclinazione (gradi) che in retromarcia vuol dire "sto salendo su qualcosa": mi fermo e torno giù. */
         const val TILT_MAX_DEG = 7.0
         /** Inclinazione (gradi) da fermo oltre la quale il giro col laser sarebbe sbagliato (sollevato o sopra un mobile). */
@@ -2256,6 +2256,11 @@ Rispondi solo con JSON: {"scelta": numero, "perche": "frase breve in italiano ch
                 fun shift(back: Double, h: Double) { val dir = Math.toRadians(h + 180); px += back * kotlin.math.cos(dir); py -= back * kotlin.math.sin(dir) }
                 var stuckStations = 0                      // fermate di fila da cui non è riuscito a spostarsi
                 var blockStreak = 0                        // tratte bloccate di fila (0.84: dopo 3 torno sulla strada già fatta)
+                // 0.85: se il giro non si è allineato alla mappa la posizione è incerta (ruote ±16% a tratto): faccio solo 1 m
+                // e rifaccio il giro per riallinearmi, invece di 3,5 m alla cieca. Simulazione realistica (allineamento riuscito
+                // la metà delle volte, come nelle prove vere): da 34 a 39 riuscite su 40, tratte bloccate dal 24% al 17%.
+                var alignOk = true
+                var shortened = false
                 /**
                  * 0.84 (prova 0.83: in cucina bloccato 6 volte sull'uscita, la mappa con gli ostacoli segnati sembrava chiusa):
                  * torno indietro sulla strada che ho percorso davvero (era libera), a ritroso fino a 2,5 m e almeno 1,2 m da qui.
@@ -2286,6 +2291,7 @@ Rispondi solo con JSON: {"scelta": numero, "perche": "frase breve in italiano ch
                         // 0.70: ICP da più partenze, accettato solo se concorde (vedi alignStop); se no solo spostamento o ruote
                         val (r, how) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { alignStop(map, local, doubleArrayOf(px, py, pth)) }
                         Trace.log("MAPPA fermata $n allineamento: $how")
+                        alignOk = how.startsWith("ICP ok")
                         if (!how.startsWith("ICP ok")) log.appendLine("Fermata $n: allineamento $how")
                         px = r[0]; py = r[1]; pth = r[2]; err = r[3]
                     }
@@ -2346,7 +2352,24 @@ Rispondi solo con JSON: {"scelta": numero, "perche": "frase breve in italiano ch
                             }
                             next = null
                             if (plan == null) { houseDone = true; break }
-                            val (wps, info) = plan
+                            var (wps, info) = plan
+                            if (!alignOk && back == null) {
+                                val cut = ArrayList<DoubleArray>(); var tot = 0.0; var lx = px; var ly = py
+                                for (w in wps) {
+                                    val d = hypot(w[0] - lx, w[1] - ly)
+                                    if (tot + d > SHORT_LEG) {
+                                        val f = if (d > 0) (SHORT_LEG - tot) / d else 0.0
+                                        if (f > 0.1) cut += doubleArrayOf(lx + (w[0] - lx) * f, ly + (w[1] - ly) * f)
+                                        break
+                                    }
+                                    cut += w; tot += d; lx = w[0]; ly = w[1]
+                                }
+                                var full = 0.0; var qx = px; var qy = py
+                                for (w in wps) { full += hypot(w[0] - qx, w[1] - qy); qx = w[0]; qy = w[1] }
+                                if (cut.isNotEmpty() && full > SHORT_LEG + 0.05) {
+                                    wps = cut; info = "$info [posizione incerta: solo 1 m e rifaccio il giro]"; shortened = true
+                                }
+                            }
                             Trace.log("MAPPA esploro: $info, tappe ${wps.joinToString(" ") { "(${(it[0] * 100).toInt()},${(it[1] * 100).toInt()})" }}")
                             log.appendLine("Fermata $n → $info")
                             var blockedNow = false
@@ -2430,6 +2453,7 @@ Rispondi solo con JSON: {"scelta": numero, "perche": "frase breve in italiano ch
                                 blockedTargets += tgt
                             }
                             if (attempt == 3) break
+                            if (shortened) { shortened = false; break }      // posizione incerta: giro subito per riallinearmi
                             // spostato di almeno 50 cm: rifaccio il giro qui (la posizione da ruote dopo 1–2 m sbaglia di decine
                             // di cm, il giro col laser la corregge; proseguire senza giro faceva sbattere contro mobili "spostati")
                             // bloccato a meno di 90 cm dalla meta (di solito la soglia di una porta stretta): faccio il giro
