@@ -244,6 +244,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
 
     override fun onResume() {
         super.onResume()
+        if (paused) { paused = false; resumedAt = SystemClock.elapsedRealtime(); Trace.log("PAUSA finita: riprendo la prova") }
         if (camThread == null) {
             camThread = HandlerThread("prova-camera").also { it.start() }
             cam = Handler(camThread!!.looper)
@@ -279,7 +280,13 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
 
     override fun onPause() {
         super.onPause()
-        stopTest(null)
+        // 0.78: una telefonata (o lo schermo che si spegne) non butta più via la prova: il robot si ferma e la prova
+        // aspetta. Quando l'app torna davanti riparte da dove era (il giro in corso lo rifà da capo).
+        if (job?.isActive == true) {
+            paused = true; pauseCount++
+            robot.stop()
+            Trace.log("PAUSA app in secondo piano (telefonata?): robot fermo, la prova aspetta")
+        } else stopTest(null)
         closeCamera()
         gl.onPause()
     }
@@ -606,6 +613,22 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         say("Retrocamera inclinata di ${"%.2f".format(robot.screenTilt)} (0 = orizzontale). Se ARCore dice TRACKING puoi partire.")
     }
 
+    @Volatile private var paused = false
+    @Volatile private var pauseCount = 0
+    @Volatile private var resumedAt = 0L
+
+    /** Se l'app è in pausa aspetta che torni davanti (robot fermo) e che il laser riparta. true = c'è stata una pausa. */
+    private suspend fun waitIfPaused(): Boolean {
+        if (!paused) return false
+        robot.stop()
+        say("In pausa: riprendo quando torni nell'app…")
+        while (paused) delay(200)
+        // la fotocamera (e il laser) si riaprono in onResume: aspetto immagini nuove
+        val t0 = SystemClock.elapsedRealtime()
+        while (SystemClock.elapsedRealtime() - t0 < 8000 && (laser == null || SystemClock.elapsedRealtime() - resumedAt < 1500)) delay(100)
+        return true
+    }
+
     private fun stopTest(why: String?) {
         if (job?.isActive == true) { job?.cancel(); why?.let { say("Prova interrotta: $it") } }
         robot.stop()
@@ -848,8 +871,11 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 if (!waitPutDown()) throw IllegalStateException("mi hai sollevato e non mi hai rimesso giù")
                 scans.clear(); i = 0; continue
             }
+            if (waitIfPaused()) { scans.clear(); i = 0; continue }      // pausa a metà giro: lo rifaccio da capo
+            val pc = pauseCount
             say("$label: ${i * 360 / STEPS}° di 360…")
             val g = medianGrid() ?: throw IllegalStateException("il laser non risponde")
+            if (pauseCount != pc) continue                                  // la pausa è arrivata adesso: al giro dopo
             scans += robot.heading to g
             Trace.log("PANO h=${"%.1f".format(robot.heading)} " + g.joinToString(","))
             if (i < STEPS) {
@@ -857,6 +883,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 val t = turnFree(360.0 / STEPS, right = false, tol = SCAN_TURN_TOL)
                 if (!t.ok) {
                     if (robot.isLifted) { putDownOrQuit(); scans.clear(); i = 0; continue }   // sollevato: giro da capo
+                    if (pauseCount != pc) { scans.clear(); i = 0; continue }                    // fermato dalla pausa
                     Trace.log("MAPPA ancora bloccato: giro interrotto a ${i * 360 / STEPS}°")
                     scans += robot.heading to g; break
                 }
@@ -1121,6 +1148,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         var why = Back.OK; var whyText = "ok"
         var stillHits = 0
         while (odo0 - robot.odometerCm < cm) {
+            if (waitIfPaused()) { lastOdo = robot.odometerCm; lastAt = SystemClock.elapsedRealtime(); stillHits = 0; continue }
             if (robot.isLifted) { why = Back.LIFTED; whyText = "sollevato"; break }
             val near = nearBehind()
             if (near != null && near < 200) { why = Back.NEAR; lastBackNearMm = near; whyText = "ostacolo dietro a ${near / 10} cm"; break }
