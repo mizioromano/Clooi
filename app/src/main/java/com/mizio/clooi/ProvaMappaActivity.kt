@@ -71,7 +71,7 @@ import kotlin.math.tan
 @Suppress("DEPRECATION")
 class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
     companion object {
-        const val STEPS = 24; const val MAX_RANGE = 2100; const val LONG_RANGE = 3000; const val MAX_STATIONS = 25; const val ROOM_STOPS = 2; const val SPACING = 1.1
+        const val STEPS = 24; const val MAX_RANGE = 2100; const val LONG_RANGE = 3000; const val MAX_LEG_PATH = 3.5; const val MAX_STATIONS = 25; const val ROOM_STOPS = 2; const val SPACING = 1.1
         /** Inclinazione (gradi) che in retromarcia vuol dire "sto salendo su qualcosa": mi fermo e torno giù. */
         const val TILT_MAX_DEG = 7.0
         /** Inclinazione (gradi) da fermo oltre la quale il giro col laser sarebbe sbagliato (sollevato o sopra un mobile). */
@@ -1092,6 +1092,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         var lastOdo = odo0; var lastAt = SystemClock.elapsedRealtime()
         var tiltSince = 0L; var maxTilt = 0.0
         var why = Back.OK; var whyText = "ok"
+        var stillHits = 0
         while (odo0 - robot.odometerCm < cm) {
             if (robot.isLifted) { why = Back.LIFTED; whyText = "sollevato"; break }
             val near = nearBehind()
@@ -1109,7 +1110,9 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             else if (SystemClock.elapsedRealtime() - lastAt > 1200) { why = Back.STALL; whyText = "ruote ferme (bordo o sensore di caduta)"; break }
             val odo = odo0 - robot.odometerCm
             val c = laser?.let { centre(it) }
-            if (odo > 25 && c0 != null && c != null && c0 < 2500 && abs(c0 - c) < 30) { why = Back.BLOCKED; whyText = "bloccato (il laser non vede avvicinarsi niente)"; break }
+            // ruote che girano a vuoto: il laser (muro vero, sotto 2 m) non si avvicina per più controlli di fila
+            if (odo > 35 && c0 != null && c != null && c0 < 2000 && abs(c0 - c) < 30) { if (++stillHits >= 4) { why = Back.BLOCKED; whyText = "bloccato (il laser non vede avvicinarsi niente)"; break } }
+            else stillHits = 0
         }
         robot.stop()
         delay(300)
@@ -1656,24 +1659,51 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             return null
         }
         if (pick !in pool) why = "zona finita, vado alla frontiera nuova più vicina"
-        // percorso → tappe in linea retta
+        // percorso → tappe in linea retta. Il percorso più corto della BFS passa rasente ai mobili (a 15 cm esatti):
+        // sul robot vero il laser dietro li vedeva e si fermava ("ostacolo dietro a 16 cm"). Qui cerco invece il
+        // percorso che sta al centro dei passaggi: ogni passo costa di più quanto più è vicino a un ostacolo (sotto 35 cm).
+        val cost = DoubleArray(g.w * g.h) { Double.MAX_VALUE }; val par2 = IntArray(g.w * g.h) { -1 }
+        val pq = java.util.PriorityQueue<Pair<Double, Int>>(compareBy { it.first })
+        cost[start] = 0.0; pq.add(0.0 to start)
+        while (pq.isNotEmpty()) {
+            val (cc, c0) = pq.poll()
+            if (cc > cost[c0]) continue
+            if (c0 == target) break
+            val ci = c0 % g.w; val cj = c0 / g.w
+            for ((di, dj) in arrayOf(1 to 0, -1 to 0, 0 to 1, 0 to -1, 1 to 1, 1 to -1, -1 to 1, -1 to -1)) {
+                val ni = ci + di; val nj = cj + dj
+                if (!g.ok(ni, nj)) continue
+                val n = nj * g.w + ni
+                if (dist[n] < 0) continue
+                val step = (if (di != 0 && dj != 0) 1.414 else 1.0) * (1.0 + 6.0 * max(0.0, 0.35 - clr[n]) / 0.2)
+                if (cc + step < cost[n]) { cost[n] = cc + step; par2[n] = c0; pq.add(cost[n] to n) }
+            }
+        }
         val cells = ArrayList<Int>(); var c = target
-        while (c >= 0) { cells += c; c = parent[c] }
+        if (par2[target] >= 0 || target == start) { while (c >= 0) { cells += c; c = if (c == start) -1 else par2[c] } }
+        else { while (c >= 0) { cells += c; c = parent[c] } }
         cells.reverse()
         // tratto diritto possibile se tutte le celle sulla linea sono raggiungibili (stesse regole della BFS:
         // prima, vicino al robot, il percorso usciva a passi di 10 cm)
-        fun clear(a: Int, b: Int): Boolean {
+        // tratto diritto possibile se le celle sulla linea sono raggiungibili e lontane dagli ostacoli almeno quanto
+        // il percorso centrato in quel pezzo (al massimo 25 cm): le scorciatoie non devono tornare a strisciare
+        fun clear(a: Int, b: Int, need: Double): Boolean {
             var ok = true
-            g.line(a % g.w, a / g.w, b % g.w, b / g.w) { i, j -> if (dist[j * g.w + i] < 0) { ok = false; false } else true }
+            g.line(a % g.w, a / g.w, b % g.w, b / g.w) { i, j -> val n = j * g.w + i; if (dist[n] < 0 || clr[n] < need) { ok = false; false } else true }
             return ok
         }
         val wps = ArrayList<DoubleArray>(); var from = 0; var total = 0.0; var lx = px; var ly = py
-        while (from < cells.size - 1 && total < 5.0) {
+        while (from < cells.size - 1 && total < MAX_LEG_PATH) {
             var to = cells.size - 1
-            while (to > from + 1 && !clear(cells[from], cells[to])) to--
+            while (to > from + 1) {
+                var need = 0.25
+                for (k in from + 1 until to) need = min(need, clr[cells[k]] - 0.02)
+                if (clear(cells[from], cells[to], need)) break
+                to--
+            }
             var wx = g.cx(cells[to] % g.w); var wy = g.cy(cells[to] / g.w)
             val seg = hypot(wx - lx, wy - ly)
-            if (total + seg > 5.0) { val f = (5.0 - total) / seg; wx = lx + (wx - lx) * f; wy = ly + (wy - ly) * f }
+            if (total + seg > MAX_LEG_PATH) { val f = (MAX_LEG_PATH - total) / seg; wx = lx + (wx - lx) * f; wy = ly + (wy - ly) * f }
             total += hypot(wx - lx, wy - ly)
             wps += doubleArrayOf(wx, wy); lx = wx; ly = wy; from = to
         }
@@ -1872,6 +1902,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                         // (avanti + retro verso lo spazio più libero) e ripianifico con la mappa che ho (max 3 tentativi).
                         // Se mi fermo a metà strada in un posto da cui non vedrei niente di nuovo, proseguo senza giro.
                         val sx = px; val sy = py
+                        val trailAtScan = trail.size
                         var next: Pair<List<DoubleArray>, String>? = null
                         var relocated = false      // sollevato e rimesso giù: la posizione la ritrova il prossimo giro (ICP)
                         for (attempt in 1..3) {
@@ -1934,10 +1965,15 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                                 blockedTargets += tgt
                             }
                             if (attempt == 3) break
+                            // spostato di almeno 50 cm: rifaccio il giro qui (la posizione da ruote dopo 1–2 m sbaglia di decine
+                            // di cm, il giro col laser la corregge; proseguire senza giro faceva sbattere contro mobili "spostati")
                             if (hypot(px - sx, py - sy) >= 0.5) {
                                 // in un posto nuovo: rifaccio il giro qui, a meno che da qui non vedrei quasi niente di nuovo
+                                // e dall'ultimo giro ho fatto poca strada (oltre 3 m la posizione da ruote non è più affidabile)
+                                val sinceScan = trail.drop(trailAtScan).sumOf { hypot(it[2] - it[0], it[3] - it[1]) }
+                                if (sinceScan >= 3.0) break
                                 next = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { planFrontier(scans, opens, trail, px, py, failed, walls = walls, mem = mem) }
-                                if (next == null || lastHereGain >= 40) { next = null; break }
+                                if (next == null || lastHereGain >= 60) { next = null; break }
                                 Trace.log("MAPPA da qui vedrei solo $lastHereGain celle nuove: proseguo senza giro")
                                 continue
                             }
