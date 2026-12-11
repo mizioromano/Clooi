@@ -145,6 +145,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
     // =====================================================================================
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (Trace.file == null) Trace.file = java.io.File(filesDir, "registro_prova.txt")
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         robot = LooiBle.get(this)
@@ -2047,6 +2048,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private fun startRoomMap(singleRoom: Boolean) {
         if (job?.isActive == true) return
         if (!robot.isReady) { say("Il robot non è collegato: torna alla faccia, aspetta che si colleghi e riprova."); return }
+        Trace.newFile()          // registro completo di questa prova (va su GitHub a fine prova)
         job = lifecycleScope.launch {
             val stations = ArrayList<DoubleArray>()        // x, y, correzione angolo (rad), errore ICP (cm)
             val rooms = ArrayList<Room>()                  // stanze riconosciute (centro = prima fermata lì)
@@ -2431,7 +2433,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private fun uploadProva(what: String) {
         val token = Prefs(this).githubToken
         if (token.isBlank()) { Trace.log("INVIO prova: manca il token GitHub nelle Impostazioni"); return }
-        val text = summary() + "\n\n" + Trace.dump()
+        val text = summary() + "\n\n" + Trace.full()
         val json = try { mapFile.readText() } catch (_: Exception) { null }
         val png = try {
             val bmp = android.graphics.Bitmap.createBitmap(max(1, mapView.width), max(1, mapView.height), android.graphics.Bitmap.Config.ARGB_8888)
