@@ -1261,6 +1261,25 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         return false
     }
 
+    /** Incastrato: chiede di essere sollevato e rimesso giù in uno spazio libero vicino. true = liberato. */
+    private suspend fun waitRescue(maxMs: Long = 180_000): Boolean {
+        robot.stop()
+        say("Sono incastrato: sollevami e rimettimi giù in uno spazio libero lì vicino, poi riparto da solo (aspetto 3 minuti).")
+        speak("Sono incastrato. Sollevami e rimettimi giù lì vicino, per favore.")
+        val t0 = SystemClock.elapsedRealtime()
+        while (SystemClock.elapsedRealtime() - t0 < maxMs) {
+            if (robot.isLifted) {
+                Trace.log("MAPPA sollevato per liberarmi")
+                val ok = waitPutDown(maxMs - (SystemClock.elapsedRealtime() - t0) + 30_000)
+                if (ok) speak("Grazie, riparto.")
+                return ok
+            }
+            delay(200)
+        }
+        Trace.log("MAPPA nessuno mi ha liberato in ${maxMs / 1000} s")
+        return false
+    }
+
     /** Sollevato: aspetta di essere rimesso giù; se nessuno lo fa, errore (la mappa viene salvata e la prova chiusa). */
     private suspend fun putDownOrQuit() {
         if (!waitPutDown()) throw IllegalStateException("mi hai sollevato e non mi hai rimesso giù: mi fermo")
@@ -2055,6 +2074,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             val failed = ArrayList<DoubleArray>()         // mete dove non è riuscito ad andare
             val walls = ArrayList<DoubleArray>()          // ostacoli invisibili al laser trovati andando in retromarcia
             val blockedTries = ArrayList<DoubleArray>()   // tratte fallite: (x, y da dove, direzione in gradi) — da lì non le ripeto
+            var stuckEnd = false                           // finita perché incastrato, non perché la casa è finita
             val goalBlocks = ArrayList<DoubleArray>()     // mete (frontiere) inseguite quando si è bloccato
             val blockedTargets = ArrayList<DoubleArray>() // mete verso cui si è bloccato (dopo 4 volte la meta è "fallita")
             var houseDone = false                         // finita da sola: niente più spazio nuovo utile e raggiungibile
@@ -2270,8 +2290,13 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                         if (houseDone) { log.appendLine("Fine: $lastPlanWhy."); break }
                         if (relocated || hypot(px - sx, py - sy) >= 0.2) stuckStations = 0
                         else if (++stuckStations >= MAX_STUCK_STATIONS) {
-                            log.appendLine("Sono incastrato da $stuckStations fermate di fila: mi fermo e salvo la mappa.")
-                            Trace.log("MAPPA incastrato da $stuckStations fermate: finisco")
+                            // 0.81: incastrato davvero (ruote ferme, non riesce nemmeno a girare): non dico "ho finito",
+                            // chiedo aiuto. Se mi sollevano e mi rimettono giù lì vicino riparto (il giro dopo col laser
+                            // ritrova la posizione); se in 3 minuti nessuno lo fa, mi fermo e lo dico.
+                            Trace.log("MAPPA incastrato da $stuckStations fermate: chiedo aiuto")
+                            if (waitRescue()) { stuckStations = 0; blockedTries.clear(); continue }
+                            log.appendLine("Sono incastrato da $stuckStations fermate di fila e nessuno mi ha liberato: mi fermo e salvo la mappa.")
+                            stuckEnd = true
                             break
                         }
                         continue
@@ -2308,7 +2333,8 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     px += done * kotlin.math.cos(dir); py -= done * kotlin.math.sin(dir)
                 }
                 saveLaserMap(stations, voteKeep(scans, opens).let { k -> map.filter { it in k } })
-                if (!singleRoom && houseDone) speak("Ho finito la mappa: ho visto tutto quello che riesco a raggiungere, in ${stations.size} fermate.")
+                if (stuckEnd) speak("Mi sono incastrato e nessuno mi ha liberato: mi fermo. La mappa non è finita.")
+                else if (!singleRoom && houseDone) speak("Ho finito la mappa: ho visto tutto quello che riesco a raggiungere, in ${stations.size} fermate.")
                 else speak("Ho finito la mappa: ${stations.size} fermate.")
                 say("Mappa finita: ${stations.size} fermate, ${map.size} punti.\n$log\nRosso = pareti e mobili, linea = percorso. Ora tocca la mappa per segnare le porte e i nomi delle stanze.")
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
