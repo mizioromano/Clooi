@@ -1309,8 +1309,11 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
      * [closed] = fermate fatte in zone finite: le frontiere che nascono dopo in quelle zone (ombre dietro i mobili,
      * rumore) non contano più, così non torna nelle stanze già fatte.
      */
+    private fun doorKey(d: DoubleArray) = "${(d[0] * 10).toInt()},${(d[1] * 10).toInt()}"
+
     private class ExploreMem {
         var goal: DoubleArray? = null
+        val doorTries = HashMap<String, Int>()
         val closed = ArrayList<DoubleArray>()
     }
 
@@ -1327,7 +1330,11 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
      */
     private fun planFrontier(scans: List<Pair<DoubleArray, List<FloatArray>>>, opens: List<List<FloatArray>>, trail: List<DoubleArray>,
                              px: Double, py: Double, failed: List<DoubleArray>, escape: Int = 3,
-                             walls: List<DoubleArray> = emptyList(), mem: ExploreMem? = null): Pair<List<DoubleArray>, String>? {
+                             walls: List<DoubleArray> = emptyList(), mem: ExploreMem? = null,
+                             doors: List<DoubleArray> = emptyList()): Pair<List<DoubleArray>, String>? {
+        // porte segnate a mano sulla mappa: i punti entro 45 cm (stipiti, gambe di mobili accanto, punti "sbavati")
+        // non contano come ostacolo, così il varco resta aperto e la stanza dietro diventa una meta
+        fun atDoor(x: Double, y: Double) = doors.any { hypot(it[0] - x, it[1] - y) < 0.45 }
         var minX = px; var maxX = px; var minY = py; var maxY = py
         for ((_, pts) in scans) for (p in pts) { minX = min(minX, p[0].toDouble()); maxX = max(maxX, p[0].toDouble()); minY = min(minY, p[1].toDouble()); maxY = max(maxY, p[1].toDouble()) }
         val g = Occ(minX - 1.0, minY - 1.0, ((maxX - minX + 2) / 0.1).toInt() + 1, ((maxY - minY + 2) / 0.1).toInt() + 1)
@@ -1341,7 +1348,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 val d = hypot(dx, dy)
                 if (open) { if (prof[k] == null) prof[k] = d } else if (prof[k] == null || d < prof[k]!!) prof[k] = d
             }
-            for (p in pts) put(p, false)
+            for (p in pts) if (!atDoor(p[0].toDouble(), p[1].toDouble())) put(p, false)
             opens.getOrNull(si)?.forEach { put(it, true) }
             val full = DoubleArray(180) { k -> listOf(0, 1, -1, 2, -2, 3, -3).firstNotNullOfOrNull { dk: Int -> prof[(k + dk + 180) % 180] } ?: -1.0 }
             val i0 = g.ix(o[0]); val j0 = g.iy(o[1])
@@ -1353,14 +1360,14 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             }
         }
         for (t in trail) g.line(g.ix(t[0]), g.iy(t[1]), g.ix(t[2]), g.iy(t[3])) { i, j -> if (g.ok(i, j) && g.s[j * g.w + i].toInt() == 0) g.s[j * g.w + i] = 1; true }
-        for ((_, pts) in scans) for (p in pts) { val i = g.ix(p[0].toDouble()); val j = g.iy(p[1].toDouble()); if (g.ok(i, j)) g.s[j * g.w + i] = 2 }
+        for ((_, pts) in scans) for (p in pts) { if (atDoor(p[0].toDouble(), p[1].toDouble())) continue; val i = g.ix(p[0].toDouble()); val j = g.iy(p[1].toDouble()); if (g.ok(i, j)) g.s[j * g.w + i] = 2 }
         // dove il robot è stato fermo è sicuramente libero
         for ((ox, oy) in scans.map { it.first[0] to it.first[1] } + listOf(px to py)) {
             val i0 = g.ix(ox); val j0 = g.iy(oy)
             for (dj in -1..1) for (di in -1..1) if (g.ok(i0 + di, j0 + dj)) g.s[(j0 + dj) * g.w + i0 + di] = 1
         }
         // ostacoli che il laser non vede (gambe di sedie, ecc.) ma contro cui la retromarcia si è fermata subito
-        for (w in walls) { val i = g.ix(w[0]); val j = g.iy(w[1]); if (g.ok(i, j) && !(i == g.ix(px) && j == g.iy(py))) g.s[j * g.w + i] = 2 }
+        for (w in walls) { if (atDoor(w[0], w[1])) continue; val i = g.ix(w[0]); val j = g.iy(w[1]); if (g.ok(i, j) && !(i == g.ix(px) && j == g.iy(py))) g.s[j * g.w + i] = 2 }
         // ostacoli allargati di ~12 cm (il robot è largo ~12 cm: basta mezzo robot più un po' di margine)
         val blocked = BooleanArray(g.w * g.h)
         for (j in 0 until g.h) for (i in 0 until g.w) if (g.s[j * g.w + i].toInt() == 2)
@@ -1369,7 +1376,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         val passable = BooleanArray(g.w * g.h)
         for (t in trail) g.line(g.ix(t[0]), g.iy(t[1]), g.ix(t[2]), g.iy(t[3])) { i, j -> if (g.ok(i, j)) passable[j * g.w + i] = true; true }
         for ((o, _) in scans) { val i = g.ix(o[0]); val j = g.iy(o[1]); if (g.ok(i, j)) passable[j * g.w + i] = true }
-        for (w in walls) { val i = g.ix(w[0]); val j = g.iy(w[1]); if (g.ok(i, j) && !(i == g.ix(px) && j == g.iy(py))) passable[j * g.w + i] = false }
+        for (w in walls) { if (atDoor(w[0], w[1])) continue; val i = g.ix(w[0]); val j = g.iy(w[1]); if (g.ok(i, j) && !(i == g.ix(px) && j == g.iy(py))) passable[j * g.w + i] = false }
         // distanza vera (m) di ogni cella dal punto-ostacolo più vicino (punti del laser e ostacoli trovati in retromarcia).
         // Per il percorso conta questa, non l'allargamento a celle (che poteva chiudere un passaggio da 60–70 cm).
         val clr = DoubleArray(g.w * g.h) { 9.0 }
@@ -1380,8 +1387,8 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 if (d < clr[jj * g.w + ii]) clr[jj * g.w + ii] = d
             }
         }
-        for ((_, pts) in scans) for (p in pts) addClr(p[0].toDouble(), p[1].toDouble())
-        for (w in walls) addClr(w[0], w[1])
+        for ((_, pts) in scans) for (p in pts) if (!atDoor(p[0].toDouble(), p[1].toDouble())) addClr(p[0].toDouble(), p[1].toDouble())
+        for (w in walls) if (!atDoor(w[0], w[1])) addClr(w[0], w[1])
         val bpath = BooleanArray(g.w * g.h) { clr[it] < 0.15 }     // centro del robot ad almeno 15 cm dagli ostacoli
         // BFS dal robot sulle celle libere non bloccate
         val start = g.iy(py) * g.w + g.ix(px)
@@ -1493,192 +1500,223 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             if (holeBehind(cluster) < 30) { nShadow++; continue }
             cands += Cand(cluster, near, d, tx, ty)
         }
-        if (cands.isEmpty()) {
-            mem?.goal = null
-            lastPlanWhy = when {
-                nClusters == 0 -> "non c'è più spazio inesplorato raggiungibile"
-                nFailed > 0 -> "restano $nFailed zone dove mi sono bloccato (ostacoli), le altre sono già viste"
-                else -> "restano solo angoli già visti o troppo piccoli ($nShadow ombre dietro i mobili)"
+        // --- PORTE SEGNATE A MANO: hanno la precedenza. Se c'è una porta dove non ho ancora fatto una fermata,
+        // vado al punto raggiungibile più vicino alla porta e da lì dritto dentro la porta e 70 cm oltre: la mappa
+        // davanti alle porte è spesso "sporca" (stipiti, mobili accanto), la retromarcia si ferma comunque col laser
+        // se c'è davvero un ostacolo. Al massimo 4 piani per porta.
+        var target = -1; var bestSize = 0; var bestGain = 0; var why = ""; var nClosedOut = 0
+        var doorTail: List<DoubleArray> = emptyList()
+        val doorTodo = doors.filter { d -> scans.none { hypot(it.first[0] - d[0], it.first[1] - d[1]) < 0.9 } && (mem?.doorTries?.get(doorKey(d)) ?: 0) < 4 }
+        val dpick = doorTodo.minByOrNull { hypot(it[0] - px, it[1] - py) }
+        if (dpick != null) {
+            var bc = -1; var bv = Double.MAX_VALUE
+            for (c in 0 until g.w * g.h) {
+                if (dist[c] < 0) continue
+                val v = hypot(g.cx(c % g.w) - dpick[0], g.cy(c / g.w) - dpick[1]) + 0.01 * dist[c]
+                if (v < bv) { bv = v; bc = c }
             }
-            return null
-        }
-        // --- zone: lo spazio raggiungibile diviso dai passaggi stretti (porte, corridoi, fessure tra mobile e muro) ---
-        // passaggio = cella con ostacoli vicini da due lati opposti (larghezza fino a 1,1 m)
-        val pw = 11
-        val psg = BooleanArray(g.w * g.h)
-        val axes = arrayOf(intArrayOf(1, 0), intArrayOf(0, 1), intArrayOf(1, 1), intArrayOf(1, -1))
-        for (c in 0 until g.w * g.h) {
-            if (dist[c] < 0) continue
-            val ci = c % g.w; val cj = c / g.w
-            for (ax in axes) {
-                val step = if (ax[0] != 0 && ax[1] != 0) 1.414 else 1.0
-                var d1 = -1; var d2 = -1
-                for (t in 1..pw) {
-                    val i = ci + ax[0] * t; val j = cj + ax[1] * t
-                    if (!g.ok(i, j)) break
-                    if (g.s[j * g.w + i].toInt() == 2) { d1 = t; break }
-                }
-                if (d1 < 0) continue
-                for (t in 1..pw) {
-                    val i = ci - ax[0] * t; val j = cj - ax[1] * t
-                    if (!g.ok(i, j)) break
-                    if (g.s[j * g.w + i].toInt() == 2) { d2 = t; break }
-                }
-                if (d2 < 0) continue
-                if ((d1 + d2) * step <= pw) { psg[c] = true; break }
+            // solo se la mappa mi porta vicino alla porta (entro 80 cm): da lontano, attraverso i mobili, non si tira dritto
+            if (bc >= 0 && bv - 0.01 * dist[bc] < 0.8) {
+                target = bc; why = "porta segnata a mano"; lastHereGain = 0
+                mem?.let { it.doorTries[doorKey(dpick)] = (it.doorTries[doorKey(dpick)] ?: 0) + 1 }
+                val ax = g.cx(bc % g.w); val ay = g.cy(bc / g.w)
+                var ux = dpick[0] - ax; var uy = dpick[1] - ay; val l = hypot(ux, uy)
+                if (l < 0.05) { ux = dpick[0] - px; uy = dpick[1] - py }
+                val l2 = max(1e-6, hypot(ux, uy)); ux /= l2; uy /= l2
+                doorTail = listOf(doubleArrayOf(dpick[0], dpick[1]), doubleArrayOf(dpick[0] + 0.7 * ux, dpick[1] + 0.7 * uy))
+                mem?.goal = null
             }
         }
-        // zone = pezzi collegati dello stesso tipo (largo / passaggio); i pezzi sotto 15 celle (porte) restano senza zona
-        val lab = IntArray(g.w * g.h) { -1 }
-        val zsize = ArrayList<Int>()
-        for (c in 0 until g.w * g.h) {
-            if (dist[c] < 0 || lab[c] >= 0) continue
-            val kind = psg[c]; val zl = zsize.size
-            lab[c] = zl; val zq = ArrayDeque<Int>(); zq.add(c); var sz = 0
-            while (zq.isNotEmpty()) {
-                val k = zq.removeFirst(); sz++
-                val ki = k % g.w; val kj = k / g.w
-                for ((di, dj) in n4) {
-                    val ni = ki + di; val nj = kj + dj
-                    if (!g.ok(ni, nj)) continue
-                    val n = nj * g.w + ni
-                    if (dist[n] < 0 || lab[n] >= 0 || psg[n] != kind) continue
-                    lab[n] = zl; zq.add(n)
-                }
-            }
-            zsize += sz
-        }
-        for (c in 0 until g.w * g.h) if (lab[c] >= 0 && zsize[lab[c]] < 15) lab[c] = -1
-        fun zoneAt(x: Double, y: Double, dx: Double = 0.0, dy: Double = 0.0): Int {
-            val i = g.ix(x); val j = g.iy(y)
-            if (g.ok(i, j) && lab[j * g.w + i] >= 0) return lab[j * g.w + i]
-            // in una porta: la zona verso cui stava andando (direzione dell'ultimo tratto percorso)
-            if (dx != 0.0 || dy != 0.0) for (s in 1..8) {
-                val ii = Math.round(i + dx * s).toInt(); val jj = Math.round(j + dy * s).toInt()
-                if (g.ok(ii, jj) && lab[jj * g.w + ii] >= 0) return lab[jj * g.w + ii]
-            }
-            for (r in 1..8) for (jj in j - r..j + r) for (ii in i - r..i + r) if (g.ok(ii, jj) && lab[jj * g.w + ii] >= 0) return lab[jj * g.w + ii]
-            return -1
-        }
-        fun zoneOf(cells: List<Int>): Int {
-            val cnt = HashMap<Int, Int>()
-            for (k in cells) if (lab[k] >= 0) cnt[lab[k]] = (cnt[lab[k]] ?: 0) + 1
-            if (cnt.isNotEmpty()) return cnt.maxByOrNull { it.value }!!.key
-            // frontiera dentro una porta: la zona raggiungibile più vicina
-            val got = HashSet<Int>(cells); val zq = ArrayDeque<Int>(cells)
-            while (zq.isNotEmpty()) {
-                val k = zq.removeFirst()
-                if (lab[k] >= 0) return lab[k]
-                val ki = k % g.w; val kj = k / g.w
-                for ((di, dj) in n4) {
-                    if (!g.ok(ki + di, kj + dj)) continue
-                    val n = (kj + dj) * g.w + ki + di
-                    if (dist[n] >= 0 && got.add(n)) zq.add(n)
-                }
-            }
-            return -1
-        }
-        var mdx = 0.0; var mdy = 0.0
-        trail.lastOrNull()?.let { t ->
-            val l = hypot(t[2] - t[0], t[3] - t[1])
-            if (hypot(t[2] - px, t[3] - py) < 0.5 && l > 0.05) { mdx = (t[2] - t[0]) / l; mdy = (t[3] - t[1]) / l }
-        }
-        val zr = zoneAt(px, py, mdx, mdy)
-        val zones = cands.map { zoneOf(it.cells) }
-        // memoria: una zona dove ho fatto fermate e che non ha più frontiere è finita → la chiudo per sempre
-        if (mem != null) {
-            val openZones = zones.toHashSet()
-            for ((o, _) in scans) {
-                val zo = zoneAt(o[0], o[1])
-                if (zo >= 0 && zo !in openZones && mem.closed.none { it[0] == o[0] && it[1] == o[1] }) mem.closed += doubleArrayOf(o[0], o[1])
-            }
-        }
-        val closedZones = HashSet<Int>()
-        mem?.closed?.forEach { val z = zoneAt(it[0], it[1]); if (z >= 0) closedZones += z }
-        val here = cands.indices.filter { zr >= 0 && zones[it] == zr }
-        var why: String
-        var pool: List<Cand>
-        if (here.isNotEmpty()) {
-            pool = here.map { cands[it] }; why = "finisco questa zona"
-        } else {
-            // zona finita: frontiera nuova più vicina, ma non nelle zone chiuse (le frontiere dentro una porta restano buone)
-            pool = cands.indices.filter { zones[it] !in closedZones || cands[it].cells.none { k -> lab[k] >= 0 } }.map { cands[it] }
-            why = "zona finita, vado alla frontiera nuova più vicina"
-        }
-        // una volta scelta una meta ci si va fino in fondo (anche se la strada è più lunga di 3 m e serve una fermata in mezzo)
-        val goal = mem?.goal
-        if (goal != null) { val keep = pool.filter { hypot(it.tx - goal[0], it.ty - goal[1]) < 1.0 }; if (keep.isNotEmpty()) pool = keep }
-        // spazio mai visto che il laser vedrebbe da una cella: 60 raggi fino a 1,9 m, fermi al primo ostacolo
-        // (e ai buchi tra i punti di un muro: quello che c'è di là non conta)
-        fun gain(c: Int): Int {
-            val i0 = c % g.w; val j0 = c / g.w
-            val cnt = HashSet<Int>()
-            for (k in 0 until 60) {
-                val a = Math.toRadians(k * 6.0); val ca = kotlin.math.cos(a); val sa = kotlin.math.sin(a)
-                for (st in 1 until 20) {
-                    val ii = kotlin.math.floor(i0 + 0.5 + ca * st).toInt(); val jj = kotlin.math.floor(j0 + 0.5 + sa * st).toInt()
-                    if (!g.ok(ii, jj)) break
-                    val n = jj * g.w + ii
-                    if (g.s[n].toInt() == 2) break
-                    if (g.s[n].toInt() == 0) { if (blocked[n]) break; cnt.add(n) }
-                }
-            }
-            return cnt.size
-        }
-        lastHereGain = gain(start)
-        // ordine dei varchi: prima quelli della zona dove sono (o la meta già scelta), poi gli altri fuori dalle zone chiuse,
-        // dal più vicino. Per ciascuno, il punto di fermata: tra le celle raggiungibili entro 1 m dal varco, lontane almeno
-        // 50 cm dalle fermate fatte e dai posti dove si è bloccato, quella che vede più spazio nuovo. Se nemmeno la migliore
-        // vede abbastanza (60 celle + 8 per ogni metro di strada oltre i 2 m) il varco non è utile e passo al successivo.
-        // Zona finita: prima le PORTE verso stanze dove non è mai stato (frontiera in un passaggio stretto, o in una zona
-        // senza fermate), poi il resto. Tra le porte, un giro unico in senso orario attorno alla casa (centro = media
-        // delle fermate), partendo da dove si trova: così non fa avanti e indietro tra stanze opposte.
-        val visitedZones = HashSet<Int>(); for ((o, _) in scans) { val z = zoneAt(o[0], o[1]); if (z >= 0) visitedZones += z }
-        // (un passaggio stretto tra divano e muro non è una porta: serve tanto spazio mai visto dietro, ≥ 2 m²)
-        val holeCache = HashMap<Int, Int>()
-        fun isDoor(i: Int) = (zones[i] >= 0 && zones[i] !in visitedZones) ||
-            (cands[i].cells.any { k -> lab[k] < 0 } && holeCache.getOrPut(i) { holeBehind(cands[i].cells) } >= 200)
-        val hx = scans.map { it.first[0] }.average(); val hy = scans.map { it.first[1] }.average()
-        val a0 = Math.toDegrees(atan2(py - hy, px - hx))
-        fun cw(cd: Cand): Double { val a = Math.toDegrees(atan2(cd.ty - hy, cd.tx - hx)); return ((a0 - a) % 360 + 360) % 360 + 20.0 * cd.d }
-        val ordered = ArrayList<Cand>()
-        if (here.isNotEmpty()) for (cd in pool.sortedBy { it.d }) ordered += cd
-        val rest = cands.indices.filter { cands[it] !in ordered && (zones[it] !in closedZones || cands[it].cells.none { k -> lab[k] >= 0 }) }
-        val keepGoal = if (here.isEmpty() && goal != null) rest.filter { hypot(cands[it].tx - goal[0], cands[it].ty - goal[1]) < 1.0 } else emptyList()
-        for (i in keepGoal) ordered += cands[i]
-        for (i in rest.filter { it !in keepGoal && isDoor(it) }.sortedBy { cw(cands[it]) }) ordered += cands[i]
-        for (i in rest.filter { it !in keepGoal && !isDoor(it) }.sortedBy { cands[it].d }) ordered += cands[i]
-        val reach = (0 until g.w * g.h).filter { dist[it] >= 3 && (!bpath[it] || passable[it]) }
-        var target = -1; var bestSize = 0; var bestGain = 0; var pick: Cand? = null
-        for (cd in ordered) {
-            val cl = cd.cells; val near = cd.near
-            val fx = DoubleArray(cl.size) { g.cx(cl[it] % g.w) }; val fy = DoubleArray(cl.size) { g.cy(cl[it] / g.w) }
-            var bv = -1.0; var bc = -1; var bg = 0
-            for (c in reach) {
-                val x = g.cx(c % g.w); val y = g.cy(c / g.w)
-                var md = Double.MAX_VALUE
-                for (k in fx.indices) { val d = hypot(fx[k] - x, fy[k] - y); if (d < md) md = d }
-                if (md > 1.0) continue
-                if (scans.any { hypot(it.first[0] - x, it.first[1] - y) < 0.5 }) continue
-                if (failed.any { hypot(it[0] - x, it[1] - y) < 0.6 }) continue
-                val gn = gain(c)
-                val v = gn / (1.0 + 0.05 * max(0, dist[c] - dist[near]))
-                if (v > bv) { bv = v; bc = c; bg = gn }
-            }
-            val ci = cands.indexOf(cd)
-            // dentro una stanza già iniziata serve vedere almeno 1,2 m² nuovi (niente fermate per un angolino);
-            // per entrare in una porta verso una stanza nuova basta 0,6 m²
-            val base = if (ci >= 0 && isDoor(ci)) 60 else 120
-            if (bc >= 0 && bg >= base + 8 * max(0.0, dist[bc] * 0.1 - 2.0)) { target = bc; bestSize = cl.size; bestGain = bg; pick = cd; break }
-        }
-        mem?.goal = pick?.let { doubleArrayOf(it.tx, it.ty) }
         if (target < 0) {
-            lastPlanWhy = "restano ${cands.size} angoli, ma da lì non vedrei niente di utile (zone chiuse: ${closedZones.size})"
-            return null
-        }
-        if (pick !in pool || here.isEmpty()) {
-            val pi = cands.indexOf(pick)
-            why = if (pi >= 0 && isDoor(pi)) "zona finita, entro nella porta successiva (senso orario)" else "zona finita, vado alla frontiera nuova più vicina"
+            if (cands.isEmpty()) {
+                mem?.goal = null
+                lastPlanWhy = when {
+                    nClusters == 0 -> "non c'è più spazio inesplorato raggiungibile"
+                    nFailed > 0 -> "restano $nFailed zone dove mi sono bloccato (ostacoli), le altre sono già viste"
+                    else -> "restano solo angoli già visti o troppo piccoli ($nShadow ombre dietro i mobili)"
+                }
+                return null
+            }
+            // --- zone: lo spazio raggiungibile diviso dai passaggi stretti (porte, corridoi, fessure tra mobile e muro) ---
+            // passaggio = cella con ostacoli vicini da due lati opposti (larghezza fino a 1,1 m)
+            val pw = 11
+            val psg = BooleanArray(g.w * g.h)
+            val axes = arrayOf(intArrayOf(1, 0), intArrayOf(0, 1), intArrayOf(1, 1), intArrayOf(1, -1))
+            for (c in 0 until g.w * g.h) {
+                if (dist[c] < 0) continue
+                val ci = c % g.w; val cj = c / g.w
+                for (ax in axes) {
+                    val step = if (ax[0] != 0 && ax[1] != 0) 1.414 else 1.0
+                    var d1 = -1; var d2 = -1
+                    for (t in 1..pw) {
+                        val i = ci + ax[0] * t; val j = cj + ax[1] * t
+                        if (!g.ok(i, j)) break
+                        if (g.s[j * g.w + i].toInt() == 2) { d1 = t; break }
+                    }
+                    if (d1 < 0) continue
+                    for (t in 1..pw) {
+                        val i = ci - ax[0] * t; val j = cj - ax[1] * t
+                        if (!g.ok(i, j)) break
+                        if (g.s[j * g.w + i].toInt() == 2) { d2 = t; break }
+                    }
+                    if (d2 < 0) continue
+                    if ((d1 + d2) * step <= pw) { psg[c] = true; break }
+                }
+            }
+            // zone = pezzi collegati dello stesso tipo (largo / passaggio); i pezzi sotto 15 celle (porte) restano senza zona
+            val lab = IntArray(g.w * g.h) { -1 }
+            val zsize = ArrayList<Int>()
+            for (c in 0 until g.w * g.h) {
+                if (dist[c] < 0 || lab[c] >= 0) continue
+                val kind = psg[c]; val zl = zsize.size
+                lab[c] = zl; val zq = ArrayDeque<Int>(); zq.add(c); var sz = 0
+                while (zq.isNotEmpty()) {
+                    val k = zq.removeFirst(); sz++
+                    val ki = k % g.w; val kj = k / g.w
+                    for ((di, dj) in n4) {
+                        val ni = ki + di; val nj = kj + dj
+                        if (!g.ok(ni, nj)) continue
+                        val n = nj * g.w + ni
+                        if (dist[n] < 0 || lab[n] >= 0 || psg[n] != kind) continue
+                        lab[n] = zl; zq.add(n)
+                    }
+                }
+                zsize += sz
+            }
+            for (c in 0 until g.w * g.h) if (lab[c] >= 0 && zsize[lab[c]] < 15) lab[c] = -1
+            fun zoneAt(x: Double, y: Double, dx: Double = 0.0, dy: Double = 0.0): Int {
+                val i = g.ix(x); val j = g.iy(y)
+                if (g.ok(i, j) && lab[j * g.w + i] >= 0) return lab[j * g.w + i]
+                // in una porta: la zona verso cui stava andando (direzione dell'ultimo tratto percorso)
+                if (dx != 0.0 || dy != 0.0) for (s in 1..8) {
+                    val ii = Math.round(i + dx * s).toInt(); val jj = Math.round(j + dy * s).toInt()
+                    if (g.ok(ii, jj) && lab[jj * g.w + ii] >= 0) return lab[jj * g.w + ii]
+                }
+                for (r in 1..8) for (jj in j - r..j + r) for (ii in i - r..i + r) if (g.ok(ii, jj) && lab[jj * g.w + ii] >= 0) return lab[jj * g.w + ii]
+                return -1
+            }
+            fun zoneOf(cells: List<Int>): Int {
+                val cnt = HashMap<Int, Int>()
+                for (k in cells) if (lab[k] >= 0) cnt[lab[k]] = (cnt[lab[k]] ?: 0) + 1
+                if (cnt.isNotEmpty()) return cnt.maxByOrNull { it.value }!!.key
+                // frontiera dentro una porta: la zona raggiungibile più vicina
+                val got = HashSet<Int>(cells); val zq = ArrayDeque<Int>(cells)
+                while (zq.isNotEmpty()) {
+                    val k = zq.removeFirst()
+                    if (lab[k] >= 0) return lab[k]
+                    val ki = k % g.w; val kj = k / g.w
+                    for ((di, dj) in n4) {
+                        if (!g.ok(ki + di, kj + dj)) continue
+                        val n = (kj + dj) * g.w + ki + di
+                        if (dist[n] >= 0 && got.add(n)) zq.add(n)
+                    }
+                }
+                return -1
+            }
+            var mdx = 0.0; var mdy = 0.0
+            trail.lastOrNull()?.let { t ->
+                val l = hypot(t[2] - t[0], t[3] - t[1])
+                if (hypot(t[2] - px, t[3] - py) < 0.5 && l > 0.05) { mdx = (t[2] - t[0]) / l; mdy = (t[3] - t[1]) / l }
+            }
+            val zr = zoneAt(px, py, mdx, mdy)
+            val zones = cands.map { zoneOf(it.cells) }
+            // memoria: una zona dove ho fatto fermate e che non ha più frontiere è finita → la chiudo per sempre
+            if (mem != null) {
+                val openZones = zones.toHashSet()
+                for ((o, _) in scans) {
+                    val zo = zoneAt(o[0], o[1])
+                    if (zo >= 0 && zo !in openZones && mem.closed.none { it[0] == o[0] && it[1] == o[1] }) mem.closed += doubleArrayOf(o[0], o[1])
+                }
+            }
+            val closedZones = HashSet<Int>()
+            nClosedOut = 0
+            mem?.closed?.forEach { val z = zoneAt(it[0], it[1]); if (z >= 0) closedZones += z }
+            val here = cands.indices.filter { zr >= 0 && zones[it] == zr }
+            var pool: List<Cand>
+            if (here.isNotEmpty()) {
+                pool = here.map { cands[it] }; why = "finisco questa zona"
+            } else {
+                // zona finita: frontiera nuova più vicina, ma non nelle zone chiuse (le frontiere dentro una porta restano buone)
+                pool = cands.indices.filter { zones[it] !in closedZones || cands[it].cells.none { k -> lab[k] >= 0 } }.map { cands[it] }
+                why = "zona finita, vado alla frontiera nuova più vicina"
+            }
+            // una volta scelta una meta ci si va fino in fondo (anche se la strada è più lunga di 3 m e serve una fermata in mezzo)
+            val goal = mem?.goal
+            if (goal != null) { val keep = pool.filter { hypot(it.tx - goal[0], it.ty - goal[1]) < 1.0 }; if (keep.isNotEmpty()) pool = keep }
+            // spazio mai visto che il laser vedrebbe da una cella: 60 raggi fino a 1,9 m, fermi al primo ostacolo
+            // (e ai buchi tra i punti di un muro: quello che c'è di là non conta)
+            fun gain(c: Int): Int {
+                val i0 = c % g.w; val j0 = c / g.w
+                val cnt = HashSet<Int>()
+                for (k in 0 until 60) {
+                    val a = Math.toRadians(k * 6.0); val ca = kotlin.math.cos(a); val sa = kotlin.math.sin(a)
+                    for (st in 1 until 20) {
+                        val ii = kotlin.math.floor(i0 + 0.5 + ca * st).toInt(); val jj = kotlin.math.floor(j0 + 0.5 + sa * st).toInt()
+                        if (!g.ok(ii, jj)) break
+                        val n = jj * g.w + ii
+                        if (g.s[n].toInt() == 2) break
+                        if (g.s[n].toInt() == 0) { if (blocked[n]) break; cnt.add(n) }
+                    }
+                }
+                return cnt.size
+            }
+            lastHereGain = gain(start)
+            // ordine dei varchi: prima quelli della zona dove sono (o la meta già scelta), poi gli altri fuori dalle zone chiuse,
+            // dal più vicino. Per ciascuno, il punto di fermata: tra le celle raggiungibili entro 1 m dal varco, lontane almeno
+            // 50 cm dalle fermate fatte e dai posti dove si è bloccato, quella che vede più spazio nuovo. Se nemmeno la migliore
+            // vede abbastanza (60 celle + 8 per ogni metro di strada oltre i 2 m) il varco non è utile e passo al successivo.
+            // Zona finita: prima le PORTE verso stanze dove non è mai stato (frontiera in un passaggio stretto, o in una zona
+            // senza fermate), poi il resto. Tra le porte, un giro unico in senso orario attorno alla casa (centro = media
+            // delle fermate), partendo da dove si trova: così non fa avanti e indietro tra stanze opposte.
+            val visitedZones = HashSet<Int>(); for ((o, _) in scans) { val z = zoneAt(o[0], o[1]); if (z >= 0) visitedZones += z }
+            // (un passaggio stretto tra divano e muro non è una porta: serve tanto spazio mai visto dietro, ≥ 2 m²)
+            val holeCache = HashMap<Int, Int>()
+            fun isDoor(i: Int) = (zones[i] >= 0 && zones[i] !in visitedZones) ||
+                doors.any { d -> cands[i].cells.any { k -> hypot(g.cx(k % g.w) - d[0], g.cy(k / g.w) - d[1]) < 0.8 } } ||
+                (cands[i].cells.any { k -> lab[k] < 0 } && holeCache.getOrPut(i) { holeBehind(cands[i].cells) } >= 200)
+            val hx = scans.map { it.first[0] }.average(); val hy = scans.map { it.first[1] }.average()
+            val a0 = Math.toDegrees(atan2(py - hy, px - hx))
+            fun cw(cd: Cand): Double { val a = Math.toDegrees(atan2(cd.ty - hy, cd.tx - hx)); return ((a0 - a) % 360 + 360) % 360 + 20.0 * cd.d }
+            val ordered = ArrayList<Cand>()
+            if (here.isNotEmpty()) for (cd in pool.sortedBy { it.d }) ordered += cd
+            val rest = cands.indices.filter { cands[it] !in ordered && (zones[it] !in closedZones || cands[it].cells.none { k -> lab[k] >= 0 }) }
+            val keepGoal = if (here.isEmpty() && goal != null) rest.filter { hypot(cands[it].tx - goal[0], cands[it].ty - goal[1]) < 1.0 } else emptyList()
+            for (i in keepGoal) ordered += cands[i]
+            for (i in rest.filter { it !in keepGoal && isDoor(it) }.sortedBy { cw(cands[it]) }) ordered += cands[i]
+            for (i in rest.filter { it !in keepGoal && !isDoor(it) }.sortedBy { cands[it].d }) ordered += cands[i]
+            val reach = (0 until g.w * g.h).filter { dist[it] >= 3 && (!bpath[it] || passable[it]) }
+            var pick: Cand? = null
+            for (cd in ordered) {
+                val cl = cd.cells; val near = cd.near
+                val fx = DoubleArray(cl.size) { g.cx(cl[it] % g.w) }; val fy = DoubleArray(cl.size) { g.cy(cl[it] / g.w) }
+                var bv = -1.0; var bc = -1; var bg = 0
+                for (c in reach) {
+                    val x = g.cx(c % g.w); val y = g.cy(c / g.w)
+                    var md = Double.MAX_VALUE
+                    for (k in fx.indices) { val d = hypot(fx[k] - x, fy[k] - y); if (d < md) md = d }
+                    if (md > 1.0) continue
+                    if (scans.any { hypot(it.first[0] - x, it.first[1] - y) < 0.5 }) continue
+                    if (failed.any { hypot(it[0] - x, it[1] - y) < 0.6 }) continue
+                    val gn = gain(c)
+                    val v = gn / (1.0 + 0.05 * max(0, dist[c] - dist[near]))
+                    if (v > bv) { bv = v; bc = c; bg = gn }
+                }
+                val ci = cands.indexOf(cd)
+                // dentro una stanza già iniziata serve vedere almeno 1,2 m² nuovi (niente fermate per un angolino);
+                // per entrare in una porta verso una stanza nuova basta 0,6 m²
+                val base = if (ci >= 0 && isDoor(ci)) 60 else 120
+                if (bc >= 0 && bg >= base + 8 * max(0.0, dist[bc] * 0.1 - 2.0)) { target = bc; bestSize = cl.size; bestGain = bg; pick = cd; break }
+            }
+            mem?.goal = pick?.let { doubleArrayOf(it.tx, it.ty) }
+            if (target < 0) {
+                lastPlanWhy = "restano ${cands.size} angoli, ma da lì non vedrei niente di utile (zone chiuse: ${closedZones.size})"
+                return null
+            }
+            if (pick !in pool || here.isEmpty()) {
+                val pi = cands.indexOf(pick)
+                why = if (pi >= 0 && isDoor(pi)) "zona finita, entro nella porta successiva (senso orario)" else "zona finita, vado alla frontiera nuova più vicina"
+            }
+            nClosedOut = closedZones.size
         }
         // percorso → tappe in linea retta. Il percorso più corto della BFS passa rasente ai mobili (a 15 cm esatti):
         // sul robot vero il laser dietro li vedeva e si fermava ("ostacolo dietro a 16 cm"). Qui cerco invece il
@@ -1728,8 +1766,12 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             total += hypot(wx - lx, wy - ly)
             wps += doubleArrayOf(wx, wy); lx = wx; ly = wy; from = to
         }
+        if (doorTail.isNotEmpty()) {
+            wps += doorTail
+            return wps to "vado nella porta segnata a mano a (${(doorTail[0][0] * 100).toInt()},${(doorTail[0][1] * 100).toInt()}), ${(dist[target] * 10)} cm di strada più la porta"
+        }
         if (wps.isEmpty()) { lastPlanWhy = "la meta è dove sono già"; return null }
-        return wps to "spazio inesplorato largo ${bestSize * 10} cm, da lì vedrei ${bestGain / 100.0} m² nuovi, a ${(dist[target] * 10)} cm di strada ($why; zone chiuse: ${closedZones.size})"
+        return wps to "spazio inesplorato largo ${bestSize * 10} cm, da lì vedrei ${bestGain / 100.0} m² nuovi, a ${(dist[target] * 10)} cm di strada ($why; zone chiuse: $nClosedOut)"
     }
 
     private class Room(val ox: Double, val oy: Double, val prof: DoubleArray, var stops: Int = 1) {
@@ -1867,6 +1909,10 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             val blockedTargets = ArrayList<DoubleArray>() // mete verso cui si è bloccato (dopo 4 volte la meta è "fallita")
             var houseDone = false                         // finita da sola: niente più spazio nuovo utile e raggiungibile
             val mem = ExploreMem()                        // meta scelta e zone già finite (per non tornare nelle stanze fatte)
+            // porte segnate a mano sull'ultima mappa: il pianificatore le tiene aperte e le visita per prime
+            val knownDoors = ArrayList<DoubleArray>()
+            try { org.json.JSONObject(mapFile.readText()).optJSONArray("porte")?.let { a -> for (i in 0 until a.length()) { val q = a.getJSONArray(i); knownDoors += doubleArrayOf(q.getDouble(0), q.getDouble(1)) } } } catch (_: Exception) {}
+            if (knownDoors.isNotEmpty()) Trace.log("MAPPA porte segnate a mano: ${knownDoors.joinToString(" ") { "(${(it[0] * 100).toInt()},${(it[1] * 100).toInt()})" }}")
             val scans = ArrayList<Pair<DoubleArray, List<FloatArray>>>()   // per fermata: posizione e punti (mondo)
             val trail = ArrayList<DoubleArray>()          // tratti percorsi (x1, y1, x2, y2): lì è libero
             val opens = ArrayList<List<FloatArray>>()     // per fermata: direzioni senza ritorno (mondo)
@@ -1928,8 +1974,8 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                         var relocated = false      // sollevato e rimesso giù: la posizione la ritrova il prossimo giro (ICP)
                         for (attempt in 1..3) {
                             if (robot.isLifted) { putDownOrQuit(); relocated = true; break }
-                            val plan = next ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { planFrontier(scans, opens, trail, px, py, failed, walls = walls, mem = mem)
-                                ?: planFrontier(scans, opens, trail, px, py, failed, escape = 6, walls = walls, mem = mem) }   // incastrato tra i mobili: prova a uscire
+                            val plan = next ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { planFrontier(scans, opens, trail, px, py, failed, walls = walls, mem = mem, doors = knownDoors)
+                                ?: planFrontier(scans, opens, trail, px, py, failed, escape = 6, walls = walls, mem = mem, doors = knownDoors) }   // incastrato tra i mobili: prova a uscire
                             next = null
                             if (plan == null) { houseDone = true; break }
                             val (wps, info) = plan
@@ -1993,7 +2039,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                                 // e dall'ultimo giro ho fatto poca strada (oltre 3 m la posizione da ruote non è più affidabile)
                                 val sinceScan = trail.drop(trailAtScan).sumOf { hypot(it[2] - it[0], it[3] - it[1]) }
                                 if (sinceScan >= 3.0) break
-                                next = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { planFrontier(scans, opens, trail, px, py, failed, walls = walls, mem = mem) }
+                                next = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { planFrontier(scans, opens, trail, px, py, failed, walls = walls, mem = mem, doors = knownDoors) }
                                 if (next == null || lastHereGain >= 60) { next = null; break }
                                 Trace.log("MAPPA da qui vedrei solo $lastHereGain celle nuove: proseguo senza giro")
                                 continue
@@ -2195,6 +2241,8 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private fun saveLaserMap(stations: List<DoubleArray>, pts: List<FloatArray>) {
         try {
             val j = org.json.JSONObject()
+            // porte e stanze segnate a mano restano (la base di ricarica è fissa: stesse coordinate a ogni mappa)
+            try { val old = org.json.JSONObject(mapFile.readText()); old.optJSONArray("porte")?.let { j.put("porte", it) }; old.optJSONArray("stanze")?.let { j.put("stanze", it) } } catch (_: Exception) {}
             j.put("creata", System.currentTimeMillis())
             j.put("fermate", org.json.JSONArray().apply { stations.forEach { put(org.json.JSONArray(listOf(it[0], it[1], it[2]))) } })
             j.put("punti", org.json.JSONArray().apply { pts.forEach { put(org.json.JSONArray(listOf(it[0].toDouble(), it[1].toDouble()))) } })
