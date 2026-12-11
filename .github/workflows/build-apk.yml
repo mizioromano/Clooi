@@ -4,6 +4,7 @@ on:
   push:
     paths-ignore:
       - "server/**"
+      - "prove/**"
       - "README.md"
   workflow_dispatch:
 

@@ -76,6 +76,10 @@ class SettingsActivity : ComponentActivity() {
         note("claude-haiku-5-5 è veloce ed economico; claude-sonnet-5-5 è più intelligente ma costa di più.")
         edit(prefs.claudeModel, "claude-haiku-5-5") { prefs.claudeModel = it }
 
+        section("Invio prove a Claude (GitHub)")
+        note("A fine prova della mappa l'app carica mappa, immagine e registro sul ramo «prove» del repo Clooi, così Claude li legge da solo (niente screenshot). Crea il token su github.com → Settings → Developer settings → Fine-grained tokens → Generate: Repository access «Only select repositories» → Clooi; Permissions → Contents: Read and write.")
+        edit(prefs.githubToken, "github_pat_…", password = true) { prefs.githubToken = it }
+
         section("Voce")
         note("Server Kokoro sul NAS (es. http://192.168.1.50:8880). Se vuoto o spento usa la voce Google del telefono.")
         edit(prefs.voiceUrl, "http://indirizzo-nas:8880") { prefs.voiceUrl = it }

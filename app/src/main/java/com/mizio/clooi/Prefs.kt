@@ -11,6 +11,11 @@ class Prefs(ctx: Context) {
         get() = sp.getString("mode", "ibrido") ?: "ibrido"
         set(v) = sp.edit().putString("mode", v).apply()
 
+    /** Token GitHub (fine-grained, solo il repo Clooi, Contents: lettura e scrittura) per inviare le prove della mappa. */
+    var githubToken: String
+        get() = sp.getString("githubToken", "") ?: ""
+        set(v) = sp.edit().putString("githubToken", v.trim()).apply()
+
     var claudeKey: String
         get() = sp.getString("claudeKey", "") ?: ""
         set(v) = sp.edit().putString("claudeKey", v.trim()).apply()

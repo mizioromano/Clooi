@@ -188,6 +188,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
         heads.addView(button("Livella") { lifecycleScope.launch { level() } }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         heads.addView(button("Testa ▼") { setHead(head + 15) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         col.addView(heads)
+        col.addView(button("📤 Invia la prova a Claude") { uploadProva("a mano") })
         col.addView(button("📋 Copia i risultati") {
             val cb = getSystemService(ClipboardManager::class.java)
             cb.setPrimaryClip(ClipData.newPlainText("Prova mappa Clooi", summary() + "\n\n" + Trace.dump()))
@@ -2291,6 +2292,7 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 say("Mappa interrotta: ${e.message}\n$log")
             } finally {
                 robot.mappingFloor = false; robot.rearFloorAt = 0L
+                uploadProva("prova 6")      // a fine prova (anche fermata a mano) invia tutto a Claude, se c'è il token
             }
         }
     }
@@ -2391,6 +2393,45 @@ class ProvaMappaActivity : ComponentActivity(), GLSurfaceView.Renderer {
             Trace.log("RIANALISI " + sb.toString().replace("\n", " | "))
             say(sb.toString())
         } catch (e: Exception) { say("Non trovo una mappa salvata: ${e.message}") }
+    }
+
+    /**
+     * Invia la prova sul ramo «prove» del repo Clooi (prove/AAAAMMGG-hhmmss/): registro.txt (come «Copia i risultati»),
+     * laser_map.json e mappa.png (la mappa com'è sullo schermo). Serve il token GitHub nelle Impostazioni.
+     * Il ramo «prove» non fa partire la compilazione dell'APK (prove/** è escluso nel workflow).
+     */
+    private fun uploadProva(what: String) {
+        val token = Prefs(this).githubToken
+        if (token.isBlank()) { Trace.log("INVIO prova: manca il token GitHub nelle Impostazioni"); return }
+        val text = summary() + "\n\n" + Trace.dump()
+        val json = try { mapFile.readText() } catch (_: Exception) { null }
+        val png = try {
+            val bmp = android.graphics.Bitmap.createBitmap(max(1, mapView.width), max(1, mapView.height), android.graphics.Bitmap.Config.ARGB_8888)
+            mapView.draw(Canvas(bmp))
+            java.io.ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        } catch (_: Exception) { null }
+        val dir = "prove/" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            fun put(name: String, bytes: ByteArray): String? = try {
+                val c = java.net.URL("https://api.github.com/repos/mizioromano/Clooi/contents/$dir/$name").openConnection() as java.net.HttpURLConnection
+                c.requestMethod = "PUT"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 30000
+                c.setRequestProperty("Authorization", "Bearer $token")
+                c.setRequestProperty("Accept", "application/vnd.github+json")
+                c.setRequestProperty("Content-Type", "application/json")
+                val body = org.json.JSONObject().put("message", "prova $what: $name").put("branch", "prove")
+                    .put("content", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+                c.outputStream.use { it.write(body.toString().toByteArray()) }
+                val code = c.responseCode
+                if (code in 200..299) null else "$name: HTTP $code ${(c.errorStream?.bufferedReader()?.readText() ?: "").take(120)}"
+            } catch (e: Exception) { "$name: ${e.message}" }
+            val errs = listOfNotNull(
+                put("registro.txt", text.toByteArray()),
+                json?.let { put("laser_map.json", it.toByteArray()) },
+                png?.let { put("mappa.png", it) })
+            val msg = if (errs.isEmpty()) "Prova inviata a Claude ($dir)." else "Invio a Claude non riuscito: ${errs.joinToString("; ")}"
+            Trace.log("INVIO $msg")
+            main.post { result.append("\n$msg") }
+        }
     }
 
     private fun saveLaserMap(stations: List<DoubleArray>, pts: List<FloatArray>) {
